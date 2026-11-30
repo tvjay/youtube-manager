@@ -7,25 +7,21 @@
 <!-- Color emoji for machines without an emoji font (e.g. Linux keyers). Google serves it in
      unicode-range slices, so only the emoji actually shown get downloaded. -->
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Color+Emoji&family=Anton&family=Oswald:wght@500;700&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Color+Emoji&display=swap">
 <!--
-  Browser source for OBS / vMix / TriCaster (1920×1080, transparent).
+  Browser source for OBS / vMix / TriCaster / WebKeyer (1920×1080, transparent).
   URL options:
     key=...      overlay key (required)
     pos=         bottom-left (default) | bottom-center | bottom-right | top-left | top-right
     hide=15      auto-hide after N seconds (default 0 = stay until cleared)
     scale=1      size multiplier, e.g. 0.8 or 1.25
-    look=classic the original plain design instead of the broadcast look
 -->
 <style>
-  /* Broadcast look (see brand/STYLE.md): a news-style lower third — red tag block, white text block with an
-     angled right edge, navy text, a red/blue bar underneath. Fonts: Oswald (labels, text), Anton (headlines). */
-  :root { --scale: 1; --red: #e10600; --navy: #0b1a3a; --blue: #4db8ff; --gold: #ffd34d;
-          --head: "Anton", "Oswald", Impact, "Arial Narrow", sans-serif;
-          --body: "Oswald", "Segoe UI", system-ui, sans-serif;
-          --emoji: "Noto Color Emoji", "Apple Color Emoji", "Segoe UI Emoji"; }
+  /* A plain dark card with a coloured left edge: red for chat, gold for Super Chats, green for member events. */
+  :root { --scale: 1; --emoji: "Noto Color Emoji", "Apple Color Emoji", "Segoe UI Emoji";
+          --font: "Segoe UI", system-ui, "Noto Sans", "DejaVu Sans", sans-serif; }
   html, body { margin: 0; width: 100%; height: 100%; background: transparent; overflow: hidden; }
-  body { font-family: var(--body), var(--emoji); }
+  body { font-family: var(--font), var(--emoji); }
 
   /* screen margin stays 45px however big the card is (so a bigger card doesn't lose width) */
   .stage { position: absolute; inset: 0; padding: var(--margin, 45px); display: flex; pointer-events: none; }
@@ -40,64 +36,36 @@
     /* wide so long messages wrap less; never wider than the screen */
     box-sizing: border-box; position: relative;
     max-width: min(calc(2938px * var(--u)), 100%); min-width: calc(560px * var(--u));
-    filter: drop-shadow(0 calc(14px * var(--u)) calc(34px * var(--u)) rgba(0, 0, 0, .55));
-    opacity: 0; transform: translateX(calc(-40px * var(--u)));            /* slides in from the left, like a lower third */
+    background: rgba(14, 16, 21, .94); color: #fff; border-left: calc(10px * var(--u)) solid #ef4444;
+    border-radius: calc(14px * var(--u)); padding: calc(22px * var(--u)) calc(30px * var(--u)) calc(24px * var(--u));
+    box-shadow: 0 calc(12px * var(--u)) calc(40px * var(--u)) rgba(0, 0, 0, .45);
+    opacity: 0; transform: translateY(calc(30px * var(--u)));            /* rises in from below */
     transition: opacity .3s ease, transform .35s cubic-bezier(.2, .8, .2, 1);
   }
   .card.show { opacity: 1; transform: none; }
-  .row { display: flex; align-items: stretch; }
+  .card.paid { border-left-color: #f5b800; }                              /* Super Chats and Stickers */
+  .card.member-event { border-left-color: #22c55e; }                      /* new members, milestones */
+  .row { display: flex; gap: calc(16px * var(--u)); align-items: flex-start; }
 
-  /* red tag block: the viewer's picture and what kind of message it is */
-  .stub { background: var(--red); color: #fff; flex: none; display: flex; flex-direction: column; align-items: center; justify-content: center;
-          gap: calc(10px * var(--u)); padding: calc(16px * var(--u)) calc(22px * var(--u)); }
-  .card.paid .stub { background: var(--gold); color: var(--navy); }           /* Super Chats and Stickers go gold */
-  .avatar { width: calc(84px * var(--u)); height: calc(84px * var(--u)); border-radius: 50%; object-fit: cover; box-sizing: border-box;
-            background: rgba(255, 255, 255, .25); border: calc(4px * var(--u)) solid #fff; }
-  .tagtxt { font: 700 calc(17px * var(--u)) var(--body); letter-spacing: .14em; text-transform: uppercase; white-space: nowrap; }
-
-  /* white text block with the angled right edge */
-  .body { background: #fff; color: var(--navy); min-width: 0; flex: 1;
-          padding: calc(16px * var(--u)) calc(90px * var(--u)) calc(18px * var(--u)) calc(30px * var(--u));
-          clip-path: polygon(0 0, 100% 0, calc(100% - 50px * var(--u)) 100%, 0 100%); }
+  .avatar { width: calc(64px * var(--u)); height: calc(64px * var(--u)); flex: none; border-radius: 50%; object-fit: cover; box-sizing: border-box;
+            background: #2a2f38; border: calc(3px * var(--u)) solid rgba(255, 255, 255, .15); }
+  .body { min-width: 0; flex: 1; }
   .who { display: flex; align-items: baseline; gap: calc(14px * var(--u)); margin-bottom: calc(6px * var(--u)); flex-wrap: wrap; }
-  .name { font: 700 calc(30px * var(--u)) / 1.15 var(--body), var(--emoji); text-transform: uppercase; letter-spacing: .06em; }
+  .name { font: 700 calc(30px * var(--u)) / 1.15 var(--font), var(--emoji); }
   .badges { display: flex; gap: calc(8px * var(--u)); }
-  .badge { font: 700 calc(15px * var(--u)) var(--body); letter-spacing: .1em; text-transform: uppercase;
-           padding: calc(2px * var(--u)) calc(10px * var(--u)); border-radius: calc(3px * var(--u)); }
-  .badge.member { background: var(--blue); color: var(--navy); }
-  .badge.mod { background: var(--navy); color: #fff; }
-  .badge.amount { background: var(--gold); color: var(--navy); font-size: calc(18px * var(--u)); letter-spacing: 0; }
-  .badge.tag { background: var(--red); color: #fff; letter-spacing: .04em; }
+  .badge { font: 700 calc(15px * var(--u)) var(--font); letter-spacing: .06em; text-transform: uppercase;
+           padding: calc(2px * var(--u)) calc(10px * var(--u)); border-radius: 999px; }
+  .badge.member { background: rgba(34, 197, 94, .18); color: #4ade80; }
+  .badge.mod { background: rgba(59, 130, 246, .2); color: #93c5fd; }
+  .badge.amount { background: #f5b800; color: #111; font-size: calc(18px * var(--u)); letter-spacing: 0; }
+  .badge.tag { background: rgba(34, 197, 94, .9); color: #062; text-transform: none; }
 
-  .text { font: 500 calc(40px * var(--u)) / 1.25 var(--body), var(--emoji); word-wrap: break-word;
+  .text { font: 500 calc(40px * var(--u)) / 1.25 var(--font), var(--emoji); word-wrap: break-word;
           display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
   .text:empty { display: none; }
-  /* the thin red/blue bar from the bottom of the slate */
-  .bar { height: calc(8px * var(--u)); margin-right: calc(50px * var(--u));
-         background: linear-gradient(90deg, var(--red) 0 40%, var(--blue) 40% 100%); }
 
   .setup { position: absolute; left: 20px; bottom: 20px; font: 600 22px system-ui, sans-serif; color: #fff;
            background: rgba(200, 30, 30, .85); padding: 10px 16px; border-radius: 8px; }
-
-  /* ---- Classic look (&look=classic): the original plain dark card with a red edge ---- */
-  html.classic .card { filter: none; background: rgba(14, 16, 21, .94); color: #fff; border-left: calc(10px * var(--u)) solid #ef4444;
-                       border-radius: calc(14px * var(--u)); padding: calc(22px * var(--u)) calc(30px * var(--u)) calc(24px * var(--u));
-                       box-shadow: 0 calc(12px * var(--u)) calc(40px * var(--u)) rgba(0, 0, 0, .45); transform: translateY(calc(30px * var(--u))); }
-  html.classic .card.show { transform: none; }
-  html.classic .card.paid { border-left-color: #f5b800; }
-  html.classic .card.member-event { border-left-color: #22c55e; }
-  html.classic .row { gap: calc(16px * var(--u)); align-items: flex-start; }
-  html.classic .stub, html.classic .card.paid .stub { background: none; padding: 0; color: #fff; }
-  html.classic .tagtxt, html.classic .bar { display: none; }
-  html.classic .avatar { width: calc(64px * var(--u)); height: calc(64px * var(--u)); background: #2a2f38; border: calc(3px * var(--u)) solid rgba(255, 255, 255, .15); }
-  html.classic .body { background: none; color: #fff; padding: 0; clip-path: none; }
-  html.classic .name { font-family: "Segoe UI", system-ui, sans-serif, var(--emoji); text-transform: none; letter-spacing: normal; }
-  html.classic .text { font-family: "Segoe UI", system-ui, "Noto Sans", "DejaVu Sans", sans-serif, var(--emoji); }
-  html.classic .badge { font-family: "Segoe UI", system-ui, sans-serif; letter-spacing: .06em; border-radius: 999px; }
-  html.classic .badge.member { background: rgba(34, 197, 94, .18); color: #4ade80; }
-  html.classic .badge.mod { background: rgba(59, 130, 246, .2); color: #93c5fd; }
-  html.classic .badge.amount { background: #f5b800; color: #111; }
-  html.classic .badge.tag { background: rgba(34, 197, 94, .9); color: #062; text-transform: none; }
 </style>
 </head>
 <body>
@@ -112,7 +80,6 @@ const SCALE = Math.min(3, Math.max(0.3, +q.get('scale') || 1));
 const BASE_SIZE = 0.875; // default size of the card (was 0.7; +25%); &scale= multiplies this
 
 document.documentElement.style.setProperty('--scale', BASE_SIZE * SCALE);
-if (q.get('look') === 'classic') document.documentElement.classList.add('classic');
 const stage = document.getElementById('stage'), card = document.getElementById('card');
 stage.classList.add(POS);
 
@@ -123,14 +90,10 @@ function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.
 function build(m) {
   card.replaceChildren();
   card.classList.toggle('paid', !!m.amount);
-  card.classList.toggle('member-event', !m.amount && !!m.tag);   // green edge in the classic look
-  // red tag block: picture + what kind of message this is
-  const stub = el('div', 'stub');
+  card.classList.toggle('member-event', !m.amount && !!m.tag);
   const av = el('img', 'avatar'); av.alt = ''; av.referrerPolicy = 'no-referrer';
   if (m.avatar) av.src = m.avatar; else av.style.visibility = 'hidden';
   av.onerror = () => { av.style.visibility = 'hidden'; };
-  stub.append(av, el('span', 'tagtxt', m.amount ? 'Super Chat' : m.tag ? 'Member' : 'Live chat'));
-  // white block: name, badges, the message
   const body = el('div', 'body'), who = el('div', 'who');
   who.append(el('div', 'name', m.author || ''));
   const badges = el('div', 'badges');
@@ -140,8 +103,8 @@ function build(m) {
   if (m.moderator) badges.append(el('span', 'badge mod', 'Moderator'));
   if (badges.childElementCount) who.append(badges);
   body.append(who, el('div', 'text', m.text || ''));
-  const row = el('div', 'row'); row.append(stub, body);
-  card.append(row, el('div', 'bar'));
+  const row = el('div', 'row'); row.append(av, body);
+  card.append(row);
 }
 
 function show(m) {

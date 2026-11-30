@@ -1,10 +1,10 @@
 [Unit]
-Description=youtube.lan control-room server (YouTube sign-in, API proxy, chat overlay relay)
+Description=YouTube control room server (channel sign-in, YouTube API proxy, chat and music overlay relay)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecStart=/usr/bin/node /opt/overlay-relay/server.js
+ExecStart=/usr/bin/node /usr/lib/youtube-control-room/server.js
 EnvironmentFile=/etc/overlay-relay.env
 StateDirectory=overlay-relay
 Restart=always

@@ -1,0 +1,4 @@
+# Everything ships to Linux; keep LF line endings in the repo, archives and the .deb
+* text=auto eol=lf
+*.webp binary
+*.ps1 text eol=crlf

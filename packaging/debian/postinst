@@ -1,0 +1,47 @@
+#!/bin/sh
+set -e
+
+ENV=/etc/overlay-relay.env
+SITE=/etc/nginx/sites-enabled/youtube.lan
+
+if [ "$1" = "configure" ]; then
+  # Settings file: created once with fresh overlay keys, never overwritten (it holds the Google client secret).
+  if [ ! -e "$ENV" ]; then
+    key() { od -An -N16 -tx1 /dev/urandom | tr -d ' \n'; }
+    umask 077
+    cat > "$ENV" <<EOF
+# youtube-control-room settings (read by overlay-relay.service). Restart after editing:
+#   systemctl restart overlay-relay
+PORT=3100
+PUBLIC_URL=https://youtube.lan
+# Public name Google sends sign-ins back to (redirect URI = CALLBACK_URL/auth/callback)
+CALLBACK_URL=https://youtube.lan
+# Google OAuth "Web application" client; sign-in is off until both are set
+GOOGLE_CLIENT_ID=
+GOOGLE_CLIENT_SECRET=
+# View-only key for overlay pages (?key=...)
+OVERLAY_KEY=$(key)
+# Lets scripts change the overlay without signing in
+CONTROL_KEY=$(key)
+EOF
+    echo "youtube-control-room: created $ENV; add the Google client ID and secret, then: systemctl restart overlay-relay"
+  fi
+
+  # Enable the nginx site on first install only, so a site you disabled stays disabled on upgrades.
+  if [ -z "$2" ] && [ ! -e "$SITE" ]; then
+    ln -s ../sites-available/youtube.lan "$SITE"
+  fi
+
+  if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload
+    systemctl enable overlay-relay.service >/dev/null 2>&1 || true
+    systemctl restart overlay-relay.service || true
+    if nginx -t >/dev/null 2>&1; then
+      systemctl reload nginx || true
+    else
+      echo "youtube-control-room: nginx config test failed (is the certificate in /etc/ssl/303north/?). Run 'nginx -t' to see why." >&2
+    fi
+  fi
+fi
+
+exit 0

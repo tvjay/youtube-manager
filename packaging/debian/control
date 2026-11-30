@@ -1,0 +1,16 @@
+Package: youtube-control-room
+Version: @VERSION@
+Architecture: all
+Maintainer: Jay <jay@imaketv.net>
+Section: web
+Priority: optional
+Depends: nodejs (>= 20), nginx, systemd
+Description: General-purpose YouTube channel manager and live chat system
+ A web control room for a YouTube channel: Google sign-in for the channel,
+ live chat monitoring, stream health, a music library, and chat and
+ Now Playing browser-source overlays for keyers (OBS, vMix, TriCaster,
+ WebKeyer).
+ .
+ Installs the control-room web pages, the overlay-relay Node server (a
+ systemd service on 127.0.0.1:3100) and an nginx site that serves both
+ over HTTPS. Settings and secrets live in /etc/overlay-relay.env.

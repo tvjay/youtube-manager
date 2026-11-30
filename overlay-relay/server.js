@@ -174,16 +174,16 @@ try { player = { ...player, ...JSON.parse(fs.readFileSync(path.join(MUSIC_DIR, '
 let endTimer = null;
 const posNow = () => player.playing ? player.position + (Date.now() - player.refAt) / 1000 : player.position;
 
-// Only ONE Now Playing page plays the sound, even if several are open (e.g. new + classic look on the
-// keyer) — two copies of a song a few ms apart sound hollow/echoey. Pages that can play sound register
-// when they connect; the server picks one (new look first, then the longest-open) and the rest stay silent.
+// Only ONE Now Playing page plays the sound, even if several are open (e.g. on the keyer and a preview
+// browser) — two copies of a song a few ms apart sound hollow/echoey. Pages that can play sound register
+// when they connect; the server picks the longest-open one and the rest stay silent.
 // If the chosen page closes, the next one takes over.
-const musicPages = new Map();   // pid -> { res, audio, look, since }
+const musicPages = new Map();   // pid -> { res, audio, since }
 function soundPage() {
   let best = null;
   for (const [pid, p] of musicPages) {
     if (!p.audio) continue;
-    if (!best || (p.look === 'new' && best.p.look !== 'new') || (p.look === best.p.look && p.since < best.p.since)) best = { pid, p };
+    if (!best || p.since < best.p.since) best = { pid, p };
   }
   return best?.pid || null;
 }
@@ -487,10 +487,10 @@ async function handle(req, res) {
       res.write(`retry: 2000\nid: ${seq}\nevent: state\ndata: ${JSON.stringify({ seq, message: current })}\n\n`);
       if (url.searchParams.get('role') === 'control') res.isControl = true;   // the control room listening in — not an overlay
       viewers.add(res);
-      // a Now Playing page says so (&role=music&pid=…&audio=1&look=new|classic)
+      // a Now Playing page says so (&role=music&pid=…&audio=1)
       const pid = url.searchParams.get('role') === 'music' ? str(url.searchParams.get('pid'), 40).replace(/[^\w-]/g, '') : '';
       if (pid) {
-        musicPages.set(pid, { res, audio: url.searchParams.get('audio') !== '0', look: url.searchParams.get('look') === 'classic' ? 'classic' : 'new',
+        musicPages.set(pid, { res, audio: url.searchParams.get('audio') !== '0',
           since: musicPages.get(pid)?.since || Date.now() });   // a reconnecting page keeps its place
         sendMusicToAll();          // everyone learns who plays the sound now
       } else res.write(musicEvent());

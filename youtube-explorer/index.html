@@ -1106,18 +1106,16 @@ views.overlays = async () => {
 
     <h2>Chat overlay</h2>
     <div class="card">
-      <p class="note" style="margin-top:0">Shows a chat message on screen. On the chat board (<a href="#/broadcasts">Live broadcasts</a> → Monitor chat), click a message to put it on screen and click it again to take it off. It's a broadcast-style lower third; Super Chats get a gold tag.</p>
+      <p class="note" style="margin-top:0">Shows a chat message on screen. On the chat board (<a href="#/broadcasts">Live broadcasts</a> → Monitor chat), click a message to put it on screen and click it again to take it off. It's a dark card with a red edge; Super Chats get a gold edge and new members a green one.</p>
       <dl class="kv">
         <dt>URL</dt><dd>${urlRow(chat, '<button class="btn sm" id="ovTest">Send a test message</button><button class="btn sm" id="ovClear">Clear the screen</button>')}</dd>
-        <dt>Classic look</dt><dd>${urlRow(chat + '&look=classic')}<div class="note">The original plain dark card with a red edge. Same controls.</div></dd>
-        <dt>Position</dt><dd>Bottom-left, 45 px from the edges. The lower third is as wide as the message needs, up to the full screen width, and shows up to 4 lines.</dd>
+        <dt>Position</dt><dd>Bottom-left, 45 px from the edges. The card is as wide as the message needs, up to the full screen width, and shows up to 4 lines.</dd>
       </dl>
       <h3 class="h3">Options <span class="meta">— add to the end of the URL</span></h3>
       <table>${[
         ['&amp;pos=bottom-center', 'Where it appears: <b>bottom-left</b> (default), bottom-center, bottom-right, top-left, top-right'],
         ['&amp;hide=15', 'Take the message off screen by itself after 15 seconds (any number). Default: stays until you clear it or click another'],
         ['&amp;scale=0.8', 'Make it smaller or larger: 0.8 = 80%, 1.25 = 125%'],
-        ['&amp;look=classic', 'Use the classic look instead of the broadcast look'],
       ].map(r => optRow(...r)).join('')}</table>
     </div>
 
@@ -1126,7 +1124,6 @@ views.overlays = async () => {
       <p class="note" style="margin-top:0">Plays the music from the <a href="#/music">Music</a> page and shows the song on screen while it plays. The graphic hides when the music is paused or stopped.</p>
       <dl class="kv">
         <dt>URL</dt><dd>${urlRow(music)}</dd>
-        <dt>Classic look</dt><dd>${urlRow(music + '&look=classic')}<div class="note">The original plain dark card with a purple edge. Same controls.</div></dd>
         <dt>Position</dt><dd>Bottom-left — the same corner as the chat overlay. If a song can be playing while a chat message is on screen, move one of them with <span class="mono">&amp;pos=</span>.</dd>
         <dt>Size</dt><dd>A fixed 875 × 196 card. Long song names shrink to fit on one line.</dd>
         <dt>Sound</dt><dd><b>This page plays the audio</b>, so turn on audio for its browser source in the keyer — or open the page on any computer whose sound goes to your mixer.
@@ -1139,7 +1136,6 @@ views.overlays = async () => {
         ['&amp;scale=0.8', 'Make it smaller or larger: 0.8 = 80%, 1.25 = 125%'],
         ['&amp;audio=0', 'Graphic only, no sound — for a second copy of the page, or when another machine plays the audio'],
         ['&amp;graphic=0', 'Sound only, nothing on screen — for a page that only feeds the mixer'],
-        ['&amp;look=classic', 'Use the classic look instead of the broadcast look'],
       ].map(r => optRow(...r)).join('')}</table>
       <p class="note">Options can be combined, e.g. <span class="mono">…?key=…&amp;pos=top-left&amp;scale=0.9</span>.</p>
     </div>
