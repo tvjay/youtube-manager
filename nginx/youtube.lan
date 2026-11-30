@@ -1,0 +1,19 @@
+# youtube.lan — the YouTube Control Room.
+# youtube.303north.com is the same site under a public name: Google only sends sign-ins back to a
+# public domain, so the sign-in callback uses it (CALLBACK_URL); everything else is used as youtube.lan.
+# Certificate /etc/ssl/303north/ covers both names.
+
+server {
+    listen 80;
+    server_name youtube.lan youtube.303north.com;
+    return 301 https://youtube.lan$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    server_name youtube.lan youtube.303north.com;
+    ssl_certificate     /etc/ssl/303north/fullchain.pem;
+    ssl_certificate_key /etc/ssl/303north/privkey.pem;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+    include snippets/control-room.conf;
+}

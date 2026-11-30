@@ -1,0 +1,7 @@
+# Private keys stay out of git
+*.key
+*.pem
+.claude/settings.local.json
+.env
+*.env
+node_modules/

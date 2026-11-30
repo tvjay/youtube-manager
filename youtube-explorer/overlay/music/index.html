@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1920, height=1080">
+<title>Now Playing Overlay</title>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Color+Emoji&family=Anton&family=Oswald:wght@500;700&display=swap">
+<!--
+  Now Playing overlay + music player. Browser source, 1920×1080, transparent.
+  This page PLAYS THE AUDIO as well as showing the graphic, so enable audio for the browser
+  source in your switcher (or run the page on a machine whose sound goes to your mixer).
+  URL options:
+    key=...      overlay key (required)
+    pos=         bottom-left (default) | bottom-right | bottom-center | top-left | top-right
+    scale=1      size multiplier, e.g. 0.8 or 1.25
+    audio=0      graphic only (no sound) — e.g. when another page plays the audio
+    graphic=0    sound only (nothing on screen)
+    look=classic the original plain design instead of the broadcast look
+-->
+<style>
+  /* Broadcast look (see brand/STYLE.md): a white lower third with an angled right edge, the artwork in a red
+     frame, navy Anton headline, a red "NOW PLAYING" tag, and a red-on-blue progress bar like the slate's bottom bar. */
+  :root { --scale: 1; --red: #e10600; --navy: #0b1a3a; --blue: #4db8ff; --gold: #ffd34d;
+          --head: "Anton", "Oswald", Impact, "Arial Narrow", sans-serif;
+          --body: "Oswald", "Segoe UI", system-ui, sans-serif;
+          --emoji: "Noto Color Emoji", "Apple Color Emoji", "Segoe UI Emoji"; }
+  html, body { margin: 0; width: 100%; height: 100%; background: transparent; overflow: hidden; }
+  body { font-family: var(--body), var(--emoji); }
+
+  .stage { position: absolute; inset: 0; padding: 45px; display: flex; pointer-events: none; }
+  .stage.bottom-left   { align-items: flex-end;   justify-content: flex-start; }
+  .stage.bottom-center { align-items: flex-end;   justify-content: center; }
+  .stage.bottom-right  { align-items: flex-end;   justify-content: flex-end; }
+  .stage.top-left      { align-items: flex-start; justify-content: flex-start; }
+  .stage.top-right     { align-items: flex-start; justify-content: flex-end; }
+
+  .card {
+    --u: var(--scale);
+    position: relative; box-sizing: border-box; flex: none;
+    /* fixed size: the card never grows or shrinks with the song name (long titles shrink to fit instead) */
+    width: calc(1000px * var(--u)); height: calc(224px * var(--u)); max-width: 100%;
+    filter: drop-shadow(0 calc(14px * var(--u)) calc(34px * var(--u)) rgba(0, 0, 0, .55));
+    opacity: 0; transform: translateX(calc(-40px * var(--u)));            /* slides in from the left, like a lower third */
+    transition: opacity .3s ease, transform .35s cubic-bezier(.2, .8, .2, 1);
+  }
+  .card.show { opacity: 1; transform: none; }
+  .body { position: absolute; inset: 0; box-sizing: border-box; display: flex; align-items: center; gap: calc(26px * var(--u));
+          background: #fff; color: var(--navy);
+          padding: calc(18px * var(--u)) calc(80px * var(--u)) calc(18px * var(--u)) calc(18px * var(--u));
+          clip-path: polygon(0 0, 100% 0, calc(100% - 50px * var(--u)) 100%, 0 100%); }
+
+  .art { width: calc(176px * var(--u)); height: calc(176px * var(--u)); flex: none; box-sizing: border-box;
+         object-fit: cover; display: flex; align-items: center; justify-content: center;
+         border: calc(6px * var(--u)) solid var(--red); background: var(--navy);
+         font: 400 calc(84px * var(--u)) var(--head); color: #fff; }
+  .info { min-width: 0; flex: 1; }
+  .label { display: flex; align-items: center; gap: calc(12px * var(--u)); margin-bottom: calc(8px * var(--u)); }
+  .pill { background: var(--red); color: #fff; font: 700 calc(17px * var(--u)) var(--body); letter-spacing: .14em; text-transform: uppercase;
+          padding: calc(3px * var(--u)) calc(12px * var(--u)); white-space: nowrap; }
+  .eq { display: flex; align-items: flex-end; gap: calc(4px * var(--u)); height: calc(20px * var(--u)); }
+  .eq i { width: calc(5px * var(--u)); background: var(--red); height: 30%; animation: eq 1s ease-in-out infinite; }
+  .eq i:nth-child(2) { animation-delay: -.4s; } .eq i:nth-child(3) { animation-delay: -.7s; } .eq i:nth-child(4) { animation-delay: -.2s; }
+  .card:not(.playing) .eq i { animation-play-state: paused; }
+  @keyframes eq { 0%, 100% { height: 25%; } 50% { height: 100%; } }
+  .title { font: 400 calc(46px * var(--u)) / 1.1 var(--head), var(--emoji); text-transform: uppercase; letter-spacing: .02em; color: var(--navy);
+           white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }   /* one line; fitTitle() shrinks long names */
+  .artist { font: 500 calc(26px * var(--u)) var(--body), var(--emoji); text-transform: uppercase; letter-spacing: .08em; color: #3a4a6a;
+            margin-top: calc(4px * var(--u)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .artist:empty { display: none; }
+  .progrow { display: flex; align-items: center; gap: calc(14px * var(--u)); margin-top: calc(14px * var(--u)); }
+  .prog { flex: 1; height: calc(8px * var(--u)); background: var(--blue); overflow: hidden; }
+  .prog div { height: 100%; width: 0; background: var(--red); }
+  .time { font: 500 calc(20px * var(--u)) var(--body); color: var(--navy); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .progrow.none { display: none; }
+
+  .setup { position: absolute; left: 20px; top: 20px; font: 600 22px system-ui, sans-serif; color: #fff;
+           background: rgba(200, 30, 30, .85); padding: 10px 16px; border-radius: 8px; cursor: pointer; }
+
+  /* ---- Classic look (&look=classic): the original plain dark card with a purple edge ---- */
+  html.classic .card { filter: none; background: rgba(14, 16, 21, .94); border-left: calc(10px * var(--u)) solid #a855f7; border-radius: calc(14px * var(--u));
+                       box-shadow: 0 calc(12px * var(--u)) calc(40px * var(--u)) rgba(0, 0, 0, .45); transform: translateY(calc(30px * var(--u))); }
+  html.classic .card.show { transform: none; }
+  html.classic .body { background: none; color: #fff; clip-path: none; padding: calc(20px * var(--u)) calc(34px * var(--u)) calc(20px * var(--u)) calc(20px * var(--u)); }
+  html.classic .art { width: calc(170px * var(--u)); height: calc(170px * var(--u)); border: 0; border-radius: calc(10px * var(--u));
+                      background: linear-gradient(135deg, #6d28d9, #db2777); font: 400 calc(84px * var(--u)) sans-serif; color: rgba(255, 255, 255, .85);
+                      box-shadow: 0 calc(6px * var(--u)) calc(18px * var(--u)) rgba(0, 0, 0, .4); }
+  html.classic .pill { background: none; padding: 0; color: #d8b4fe; font: 800 calc(19px * var(--u)) "Segoe UI", system-ui, sans-serif; letter-spacing: .14em; }
+  html.classic .eq i { background: #d8b4fe; border-radius: 2px; }
+  html.classic .title { font: 700 calc(44px * var(--u)) / 1.15 "Segoe UI", system-ui, "Noto Sans", sans-serif, var(--emoji); text-transform: none; letter-spacing: normal; color: #fff; }
+  html.classic .artist { font: 400 calc(30px * var(--u)) "Segoe UI", system-ui, "Noto Sans", sans-serif, var(--emoji); text-transform: none; letter-spacing: normal; color: rgba(255, 255, 255, .75); }
+  html.classic .prog { background: rgba(255, 255, 255, .15); border-radius: 999px; }
+  html.classic .prog div { background: #a855f7; border-radius: 999px; }
+  html.classic .time { display: none; }
+</style>
+</head>
+<body>
+<div class="stage" id="stage">
+  <div class="card" id="card"><div class="body">
+    <div class="art" id="artBox">♪</div>
+    <div class="info">
+      <div class="label"><span class="pill">Now playing</span><span class="eq"><i></i><i></i><i></i><i></i></span></div>
+      <div class="title" id="title"></div>
+      <div class="artist" id="artist"></div>
+      <div class="progrow" id="prog"><div class="prog"><div id="bar"></div></div><span class="time" id="time"></span></div>
+    </div>
+  </div></div>
+</div>
+<audio id="audio" preload="auto"></audio>
+<script>
+'use strict';
+const q = new URLSearchParams(location.search);
+const KEY = q.get('key') || '';
+const POS = ['bottom-left', 'bottom-center', 'bottom-right', 'top-left', 'top-right'].includes(q.get('pos')) ? q.get('pos') : 'bottom-left';
+const SCALE = Math.min(3, Math.max(0.3, +q.get('scale') || 1));
+const AUDIO = q.get('audio') !== '0', GRAPHIC = q.get('graphic') !== '0';
+const BASE_SIZE = 0.875;   // same base size as the chat overlay
+const PID = Math.random().toString(36).slice(2, 12);   // this page's id, so the server can pick one page to play the sound
+
+const LOOK = q.get('look') === 'classic' ? 'classic' : 'new';
+document.documentElement.style.setProperty('--scale', BASE_SIZE * SCALE);
+if (LOOK === 'classic') document.documentElement.classList.add('classic');
+const $ = id => document.getElementById(id);
+const stage = $('stage'), card = $('card'), audio = $('audio');
+stage.classList.add(POS);
+
+let S = null, offset = 0, loadedId = null, playId = null, shownKey = null, swapTimer = null, introTimer = null, blocked = false;
+const k = () => 'key=' + encodeURIComponent(KEY);
+const serverNow = () => Date.now() + offset;
+// where the song should be right now, in seconds
+const target = () => !S ? 0 : S.player.playing ? S.player.position + (serverNow() - S.player.refAt) / 1000 : S.player.position;
+
+function note(text) {
+  let n = document.querySelector('.setup');
+  if (!text) { n?.remove(); return; }
+  if (!n) { n = document.createElement('div'); n.className = 'setup'; document.body.append(n); }
+  n.textContent = text;
+}
+
+// ---------------- audio
+async function syncAudio() {
+  if (!AUDIO) return;
+  const p = S.player, t = S.track;
+  // only the page the server picked plays the sound (stops doubled audio when several Now Playing pages are open)
+  const mine = S.audioPage === PID;
+  if (!t || !p.trackId || !mine) {
+    if (loadedId) { audio.pause(); audio.removeAttribute('src'); audio.load(); loadedId = null; }
+    if (!mine && blocked) { blocked = false; note(''); }
+    return;
+  }
+  if (t.id !== loadedId) { audio.src = `/overlay/api/music/audio/${encodeURIComponent(t.id)}?${k()}`; loadedId = t.id; }
+  audio.volume = p.volume;
+  if (!p.playing) { audio.pause(); if (p.playId !== playId) audio.currentTime = p.position; playId = p.playId; return; }
+  // jump only when told to (new play/seek) or when we've drifted more than a second
+  if (p.playId !== playId || Math.abs(audio.currentTime - target()) > 1) audio.currentTime = target();
+  playId = p.playId;
+  try { await audio.play(); blocked = false; note(''); }
+  catch (e) {
+    if (e.name === 'NotAllowedError') { blocked = true; note('Sound is blocked by this browser — click here once to allow it'); }
+  }
+}
+document.addEventListener('click', () => { if (blocked && S) { blocked = false; note(''); syncAudio(); } });
+
+// ---------------- graphic
+// The card is a fixed size, so a long song name shrinks (down to 60% of normal) to fit on one line; past that it ends in "…".
+function fitTitle() {
+  const el = $('title');
+  el.style.fontSize = '';
+  const full = parseFloat(getComputedStyle(el).fontSize);
+  let px = full;
+  while (el.scrollWidth > el.clientWidth + 1 && px > full * 0.6) { px -= 1; el.style.fontSize = px + 'px'; }
+}
+document.fonts?.ready.then(() => { if (shownKey) fitTitle(); });   // re-measure once the web fonts arrive
+
+function fill(t) {
+  $('title').textContent = t.title || 'Untitled';
+  $('artist').textContent = t.artist || '';
+  fitTitle();
+  // the ♪ stand-in keeps id="artBox", so the next song can always find and replace it
+  const placeholder = () => Object.assign(document.createElement('div'), { className: 'art', id: 'artBox', textContent: '♪' });
+  if (t.art) {
+    const img = Object.assign(document.createElement('img'), { className: 'art', id: 'artBox', alt: '' });
+    img.onerror = () => img.replaceWith(placeholder());
+    img.src = `/overlay/api/music/art/${encodeURIComponent(t.id)}?${k()}&v=${t.art}`;
+    $('artBox').replaceWith(img);
+  } else $('artBox').replaceWith(placeholder());
+  $('prog').classList.toggle('none', !t.duration);
+}
+function syncGraphic() {
+  clearTimeout(introTimer);
+  const p = S.player, t = S.track;
+  let visible = GRAPHIC && !!t && p.playing && p.graphic !== 'off';
+  if (visible && p.graphic === 'intro') {
+    const left = p.introSecs - target();
+    if (left <= 0) visible = false; else introTimer = setTimeout(syncGraphic, left * 1000);
+  }
+  card.classList.toggle('playing', !!p.playing);
+  const key = visible ? `${t.id}:${t.art}:${t.title}:${t.artist}` : null;
+  if (key === shownKey) return;
+  clearTimeout(swapTimer);
+  const go = () => { fill(t); void card.offsetWidth; card.classList.add('show'); };
+  if (!visible) card.classList.remove('show');
+  else if (card.classList.contains('show')) { card.classList.remove('show'); swapTimer = setTimeout(go, 300); }  // out, then in with the new song
+  else go();
+  shownKey = key;
+}
+// One timer for both jobs: keep the sound in step with the server (every ~5 s), and move the
+// progress bar (only while the card is on screen).
+const mmss = s => { s = Math.max(0, Math.floor(s)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+let ticks = 0;
+setInterval(() => {
+  if (!S) return;
+  const playingHere = AUDIO && loadedId && !audio.paused;
+  if (++ticks % 20 === 0 && playingHere && S.player.playing && Math.abs(audio.currentTime - target()) > 2) audio.currentTime = target();
+  const d = S.track?.duration;
+  if (!d || !card.classList.contains('show')) return;
+  const pos = playingHere ? audio.currentTime : target();
+  $('bar').style.width = Math.min(100, pos / d * 100) + '%';
+  $('time').textContent = `${mmss(Math.min(pos, d))} / ${mmss(d)}`;
+}, 250);
+
+// ---------------- connection
+if (!KEY) note('Now Playing overlay: add ?key=YOUR_OVERLAY_KEY to this URL');
+else {
+  const connect = () => {
+    const es = new EventSource(`/overlay/api/events?${k()}&role=music&look=${LOOK}&audio=${AUDIO ? 1 : 0}&pid=${PID}`);
+    es.addEventListener('music', e => {
+      S = JSON.parse(e.data); offset = S.serverNow - Date.now();
+      syncGraphic(); syncAudio();
+    });
+    es.onerror = () => {
+      if (es.readyState === EventSource.CLOSED) { note('Now Playing overlay: key rejected or server unreachable — retrying'); setTimeout(connect, 5000); }
+    };
+    es.onopen = () => { if (!blocked) note(''); };
+  };
+  connect();
+}
+</script>
+</body>
+</html>
