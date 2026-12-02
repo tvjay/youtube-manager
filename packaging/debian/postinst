@@ -5,7 +5,7 @@ ENV=/etc/overlay-relay.env
 SITE=/etc/nginx/sites-enabled/youtube.lan
 
 if [ "$1" = "configure" ]; then
-  # Settings file: created once with fresh overlay keys, never overwritten (it holds the Google client secret).
+  # Settings file: created once with a fresh control key, never overwritten (it holds the Google client secret).
   if [ ! -e "$ENV" ]; then
     key() { od -An -N16 -tx1 /dev/urandom | tr -d ' \n'; }
     umask 077
@@ -19,13 +19,25 @@ CALLBACK_URL=https://youtube.lan
 # Google OAuth "Web application" client; sign-in is off until both are set
 GOOGLE_CLIENT_ID=
 GOOGLE_CLIENT_SECRET=
-# View-only key for overlay pages (?key=...)
-OVERLAY_KEY=$(key)
+# The one YouTube channel allowed to connect (UC...). Needed for the first sign-in;
+# the sign-in page shows the ID to put here.
+ALLOWED_CHANNEL_ID=
 # Lets scripts change the overlay without signing in
 CONTROL_KEY=$(key)
 EOF
     echo "youtube-control-room: created $ENV; add the Google client ID and secret, then: systemctl restart overlay-relay"
   fi
+
+  # Key that encrypts the stored YouTube token. Losing it only means reconnecting the channel.
+  if [ ! -s /etc/overlay-relay.key ]; then
+    ( umask 077; od -An -N32 -tx1 /dev/urandom | tr -d ' \n' > /etc/overlay-relay.key )
+  fi
+
+  # A first certificate, so the site works right away. Existing files or links are left alone.
+  public=$(sed -n 's#^PUBLIC_URL=https\{0,1\}://\([^/:]*\).*#\1#p' "$ENV" | head -1)
+  /usr/lib/youtube-control-room/make-cert.sh /etc/youtube-control-room/tls "$public"
+
+  echo "youtube-control-room: TLS certificate and key are in /etc/youtube-control-room/tls/ (see /usr/share/doc/youtube-control-room/TLS.md)"
 
   # Enable the nginx site on first install only, so a site you disabled stays disabled on upgrades.
   if [ -z "$2" ] && [ ! -e "$SITE" ]; then
@@ -35,11 +47,12 @@ EOF
   if [ -d /run/systemd/system ]; then
     systemctl daemon-reload
     systemctl enable overlay-relay.service >/dev/null 2>&1 || true
+    systemctl reset-failed overlay-relay.service 2>/dev/null || true   # a start that failed too often earlier would otherwise be refused
     systemctl restart overlay-relay.service || true
     if nginx -t >/dev/null 2>&1; then
       systemctl reload nginx || true
     else
-      echo "youtube-control-room: nginx config test failed (is the certificate in /etc/ssl/303north/?). Run 'nginx -t' to see why." >&2
+      echo "youtube-control-room: nginx config test failed (check the certificate in /etc/youtube-control-room/tls/). Run 'nginx -t' to see why." >&2
     fi
   fi
 fi

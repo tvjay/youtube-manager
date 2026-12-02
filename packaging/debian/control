@@ -4,7 +4,7 @@ Architecture: all
 Maintainer: Jay <jay@imaketv.net>
 Section: web
 Priority: optional
-Depends: nodejs (>= 20), nginx, systemd
+Depends: nodejs (>= 20), nginx, openssl, systemd, fonts-noto-color-emoji
 Description: General-purpose YouTube channel manager and live chat system
  A web control room for a YouTube channel: Google sign-in for the channel,
  live chat monitoring, stream health, a music library, and chat and

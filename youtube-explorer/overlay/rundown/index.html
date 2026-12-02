@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1920, height=1080">
+<title>Rundown Overlay</title>
+<!-- Colour emoji for machines without an emoji font (e.g. Linux keyers), served by the control room itself -->
+<style>@font-face { font-family: "Noto Color Emoji"; src: local("Noto Color Emoji"), url("/overlay/fonts/emoji.ttf") format("truetype"); }</style>
+<!--
+  Rundown overlay. Browser source, 1920×1080, transparent.
+  Shows the show's topics in order with the live one highlighted. Edit the list on the control room's Rundown
+  page; move through it with the Rundown API (see docs/RUNDOWN.md).
+  URL options:
+    pos=         top-left (default) | top-center | top-right | bottom-left | bottom-center | bottom-right
+    scale=1      size multiplier, e.g. 0.8 or 1.25
+    max=8        most topics shown at once; a longer list scrolls to keep the live topic in view
+-->
+<style>
+  /* A plain dark card like the other overlays, with a blue edge; the live topic is highlighted and finished ones fade. */
+  :root { --scale: 1; --emoji: "Noto Color Emoji", "Apple Color Emoji", "Segoe UI Emoji";
+          --font: "Segoe UI", system-ui, "Noto Sans", "DejaVu Sans", sans-serif; }
+  html, body { margin: 0; width: 100%; height: 100%; background: transparent; overflow: hidden; }
+  body { font-family: var(--font), var(--emoji); }
+
+  .stage { position: absolute; inset: 0; padding: 45px; display: flex; pointer-events: none; }
+  .stage.top-left      { align-items: flex-start; justify-content: flex-start; }
+  .stage.top-center    { align-items: flex-start; justify-content: center; }
+  .stage.top-right     { align-items: flex-start; justify-content: flex-end; }
+  .stage.bottom-left   { align-items: flex-end;   justify-content: flex-start; }
+  .stage.bottom-center { align-items: flex-end;   justify-content: center; }
+  .stage.bottom-right  { align-items: flex-end;   justify-content: flex-end; }
+
+  .card {
+    --u: var(--scale);
+    box-sizing: border-box; width: calc(720px * var(--u)); max-width: 100%;
+    background: rgba(14, 16, 21, .94); color: #fff; border-left: calc(10px * var(--u)) solid #3b82f6; border-radius: calc(14px * var(--u));
+    padding: calc(20px * var(--u)) calc(24px * var(--u)) calc(16px * var(--u));
+    box-shadow: 0 calc(12px * var(--u)) calc(40px * var(--u)) rgba(0, 0, 0, .45);
+    opacity: 0; transform: translateY(calc(-30px * var(--u)));
+    transition: opacity .3s ease, transform .35s cubic-bezier(.2, .8, .2, 1);
+  }
+  .bottom-left .card, .bottom-center .card, .bottom-right .card { transform: translateY(calc(30px * var(--u))); }
+  .card.show { opacity: 1; transform: none; }
+
+  .head { font: 800 calc(22px * var(--u)) var(--font); letter-spacing: .14em; text-transform: uppercase; color: #93c5fd; margin: 0 0 calc(10px * var(--u)); }
+  .list { position: relative; }
+  .row { display: flex; align-items: center; gap: calc(16px * var(--u)); padding: calc(9px * var(--u)) calc(12px * var(--u));
+         border-radius: calc(10px * var(--u)); margin: calc(3px * var(--u)) 0; transition: background .3s, opacity .3s; }
+  .num { flex: none; width: calc(40px * var(--u)); height: calc(40px * var(--u)); border-radius: 50%; display: grid; place-items: center;
+         font: 800 calc(22px * var(--u)) var(--font); background: rgba(255, 255, 255, .14); color: #fff; transition: background .3s, color .3s; }
+  .txt { min-width: 0; flex: 1; font: 500 calc(32px * var(--u)) / 1.2 var(--font), var(--emoji);
+         overflow: hidden; text-overflow: ellipsis; white-space: nowrap; transition: color .3s; }
+  .row.current { background: rgba(59, 130, 246, .26); }
+  .row.current .num { background: #ef4444; }
+  .row.current .txt { font-weight: 700; }
+  .row.done { opacity: .42; }
+  .row.done .num { background: rgba(34, 197, 94, .3); color: #4ade80; }
+  .more { font: 600 calc(18px * var(--u)) var(--font); letter-spacing: .06em; color: rgba(255, 255, 255, .55); margin: calc(6px * var(--u)) calc(12px * var(--u)) 0; }
+  .more:empty { display: none; }
+
+  .setup { position: absolute; left: 20px; top: 20px; font: 600 22px system-ui, sans-serif; color: #fff;
+           background: rgba(200, 30, 30, .85); padding: 10px 16px; border-radius: 8px; }
+</style>
+</head>
+<body>
+<div class="stage" id="stage"><div class="card" id="card"><div class="head" id="head"></div><div class="list" id="list"></div><div class="more" id="more"></div></div></div>
+<script>
+'use strict';
+const q = new URLSearchParams(location.search);
+const POS = ['top-left', 'top-center', 'top-right', 'bottom-left', 'bottom-center', 'bottom-right'].includes(q.get('pos')) ? q.get('pos') : 'top-left';
+const SCALE = Math.min(3, Math.max(0.3, +q.get('scale') || 1));
+const MAX = Math.min(30, Math.max(1, Math.round(+q.get('max')) || 8));
+document.documentElement.style.setProperty('--scale', SCALE);
+const $ = id => document.getElementById(id);
+const card = $('card'), list = $('list');
+$('stage').classList.add(POS);
+
+const rows = new Map();   // topic id -> its row on screen, so a topic that moves slides instead of being redrawn
+
+function row(t) {
+  let r = rows.get(t.id);
+  if (!r) {
+    r = document.createElement('div'); r.className = 'row';
+    r.append(Object.assign(document.createElement('div'), { className: 'num' }), Object.assign(document.createElement('div'), { className: 'txt' }));
+    rows.set(t.id, r);
+  }
+  r.className = 'row ' + t.status;
+  r.firstChild.textContent = t.status === 'done' ? '✓' : t.number;
+  r.lastChild.textContent = t.text;
+  return r;
+}
+
+function render(s) {
+  const topics = s.topics, n = topics.length;
+  $('head').textContent = s.title;
+  // a long list scrolls so the live topic (and the one before it) stays in view
+  const live = s.current ? s.current - 1 : s.finished ? n - 1 : 0;
+  const start = n <= MAX ? 0 : Math.min(Math.max(live - 1, 0), n - MAX);
+  const shown = topics.slice(start, start + MAX);
+  const before = new Map([...rows].filter(([, r]) => r.isConnected).map(([id, r]) => [id, r.getBoundingClientRect().top]));
+  const keep = new Set(shown.map(t => t.id));
+  for (const [id, r] of rows) if (!keep.has(id)) { r.remove(); rows.delete(id); }
+  for (const t of shown) list.append(row(t));
+  // slide topics that changed place from where they were to where they are now
+  for (const [id, r] of rows) {
+    const was = before.get(id); if (was === undefined) continue;
+    const delta = was - r.getBoundingClientRect().top;
+    if (!delta) continue;
+    r.style.transition = 'none'; r.style.transform = `translateY(${delta}px)`;
+    void r.offsetWidth;
+    r.style.transition = 'transform .4s cubic-bezier(.2, .8, .2, 1), background .3s, opacity .3s'; r.style.transform = '';
+  }
+  const after = n - start - shown.length;
+  $('more').textContent = [start ? `↑ ${start} earlier` : '', after ? `↓ ${after} more` : ''].filter(Boolean).join('  ·  ');
+  card.classList.toggle('show', s.visible && n > 0);
+}
+
+{
+  const connect = () => {
+    const es = new EventSource('/overlay/api/events?role=rundown');
+    es.addEventListener('rundown', e => render(JSON.parse(e.data)));
+    es.onerror = () => {
+      if (es.readyState === EventSource.CLOSED) {
+        if (!document.querySelector('.setup')) document.body.append(Object.assign(document.createElement('div'), { className: 'setup', textContent: 'Rundown overlay: server unreachable — retrying' }));
+        setTimeout(connect, 5000);
+      }
+    };
+    es.onopen = () => document.querySelector('.setup')?.remove();
+  };
+  connect();
+}
+</script>
+</body>
+</html>

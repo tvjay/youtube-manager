@@ -13,7 +13,8 @@ case "$1" in
     # the site, settings, secrets, the connected channel and the music library
     [ -L "$SITE" ] && rm -f "$SITE"
     nginx -t >/dev/null 2>&1 && systemctl reload nginx 2>/dev/null || true
-    rm -f /etc/overlay-relay.env
+    rm -f /etc/overlay-relay.env /etc/overlay-relay.key
+    rm -rf /etc/youtube-control-room   # certificate and key (links are removed, not what they point to)
     rm -rf /var/lib/private/overlay-relay /var/lib/overlay-relay
     ;;
 esac

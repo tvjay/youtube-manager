@@ -15,6 +15,9 @@ PKG=$STAGE/youtube-control-room
 
 # app files
 install -Dm644 "$REPO/overlay-relay/server.js"            "$PKG/usr/lib/youtube-control-room/server.js"
+install -Dm644 "$REPO/overlay-relay/chat-stream.js"        "$PKG/usr/lib/youtube-control-room/chat-stream.js"
+install -Dm644 "$REPO/overlay-relay/topic-list.js"         "$PKG/usr/lib/youtube-control-room/topic-list.js"
+install -Dm644 "$REPO/overlay-relay/chapter-times.js"      "$PKG/usr/lib/youtube-control-room/chapter-times.js"
 install -Dm644 "$REPO/overlay-relay/overlay-relay.service" "$PKG/lib/systemd/system/overlay-relay.service"
 mkdir -p "$PKG/usr/share/youtube-control-room/www"
 cp -r "$REPO/youtube-explorer/." "$PKG/usr/share/youtube-control-room/www/"
@@ -22,10 +25,17 @@ find "$PKG/usr/share/youtube-control-room/www" -type d -exec chmod 755 {} + -o -
 
 # nginx (conffiles: local edits survive upgrades)
 install -Dm644 "$REPO/nginx/control-room.conf" "$PKG/etc/nginx/snippets/control-room.conf"
+install -Dm644 "$REPO/nginx/control-room-proxy.conf" "$PKG/etc/nginx/snippets/control-room-proxy.conf"
 install -Dm644 "$REPO/nginx/youtube.lan"       "$PKG/etc/nginx/sites-available/youtube.lan"
 
-# CA certificate keyers need to trust, for reference
-install -Dm644 "$REPO/certs/303north-ca.crt" "$PKG/usr/share/youtube-control-room/303north-ca.crt"
+# creates the first (self-signed) certificate at install
+install -Dm755 "$REPO/packaging/make-cert.sh" "$PKG/usr/lib/youtube-control-room/make-cert.sh"
+
+# documentation
+install -Dm644 "$REPO/docs/TLS.md"      "$PKG/usr/share/doc/youtube-control-room/TLS.md"
+install -Dm644 "$REPO/docs/SECURITY.md" "$PKG/usr/share/doc/youtube-control-room/SECURITY.md"
+install -Dm644 "$REPO/docs/RUNDOWN.md"  "$PKG/usr/share/doc/youtube-control-room/RUNDOWN.md"
+install -Dm644 "$REPO/docs/CHAPTERS.md" "$PKG/usr/share/doc/youtube-control-room/CHAPTERS.md"
 
 # control files
 mkdir -p "$PKG/DEBIAN"

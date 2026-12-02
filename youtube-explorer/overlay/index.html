@@ -4,14 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=1920, height=1080">
 <title>Chat Overlay</title>
-<!-- Color emoji for machines without an emoji font (e.g. Linux keyers). Google serves it in
-     unicode-range slices, so only the emoji actually shown get downloaded. -->
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Color+Emoji&display=swap">
+<!-- Colour emoji for machines without an emoji font (e.g. Linux keyers), served by the control room itself -->
+<style>@font-face { font-family: "Noto Color Emoji"; src: local("Noto Color Emoji"), url("/overlay/fonts/emoji.ttf") format("truetype"); }</style>
 <!--
   Browser source for OBS / vMix / TriCaster / WebKeyer (1920×1080, transparent).
   URL options:
-    key=...      overlay key (required)
     pos=         bottom-left (default) | bottom-center | bottom-right | top-left | top-right
     hide=15      auto-hide after N seconds (default 0 = stay until cleared)
     scale=1      size multiplier, e.g. 0.8 or 1.25
@@ -73,7 +70,6 @@
 <script>
 'use strict';
 const q = new URLSearchParams(location.search);
-const KEY = q.get('key') || '';
 const POS = ['bottom-left', 'bottom-center', 'bottom-right', 'top-left', 'top-right'].includes(q.get('pos')) ? q.get('pos') : 'bottom-left';
 const HIDE = Math.max(0, +q.get('hide') || 0);
 const SCALE = Math.min(3, Math.max(0.3, +q.get('scale') || 1));
@@ -83,7 +79,7 @@ document.documentElement.style.setProperty('--scale', BASE_SIZE * SCALE);
 const stage = document.getElementById('stage'), card = document.getElementById('card');
 stage.classList.add(POS);
 
-let shownId = null, lastShownAt = null, hideTimer = null, swapTimer = null;
+let lastShownAt = null, hideTimer = null, swapTimer = null;
 
 function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
 
@@ -110,7 +106,7 @@ function build(m) {
 function show(m) {
   clearTimeout(hideTimer); clearTimeout(swapTimer);
   const go = () => {
-    build(m); shownId = m.id;
+    build(m);
     void card.offsetWidth;            // commit the hidden state so the transition plays (works even when not rendering frames)
     card.classList.add('show');
     if (HIDE) hideTimer = setTimeout(hide, HIDE * 1000);
@@ -118,13 +114,11 @@ function show(m) {
   if (card.classList.contains('show')) { card.classList.remove('show'); swapTimer = setTimeout(go, 300); }  // animate out, then in
   else go();
 }
-function hide() { clearTimeout(hideTimer); clearTimeout(swapTimer); card.classList.remove('show'); shownId = null; }
+function hide() { clearTimeout(hideTimer); clearTimeout(swapTimer); card.classList.remove('show'); }
 
-if (!KEY) {
-  document.body.append(el('div', 'setup', 'Overlay: add ?key=YOUR_OVERLAY_KEY to this URL'));
-} else {
+{
   const connect = () => {
-    const es = new EventSource('/overlay/api/events?key=' + encodeURIComponent(KEY));
+    const es = new EventSource('/overlay/api/events');
     es.addEventListener('state', e => {
       const { message } = JSON.parse(e.data);
       if (!message) { lastShownAt = null; hide(); }
@@ -132,9 +126,9 @@ if (!KEY) {
       else if (message.shownAt !== lastShownAt) { lastShownAt = message.shownAt; show(message); }
     });
     es.onerror = () => {
-      // 403 (wrong key) closes the stream for good; show a hint once
+      // an error answer closes the stream for good; show a hint once and retry
       if (es.readyState === EventSource.CLOSED) {
-        if (!document.querySelector('.setup')) document.body.append(el('div', 'setup', 'Overlay: key rejected or server unreachable — retrying'));
+        if (!document.querySelector('.setup')) document.body.append(el('div', 'setup', 'Overlay: server unreachable — retrying'));
         setTimeout(connect, 5000);
       }
     };

@@ -6,3 +6,8 @@
 *.env
 node_modules/
 dist/
+# Review reports stay local
+SECURITY-AUDIT.md
+PERFORMANCE-REVIEW.md
+# certificates belong to the server, not the repo
+certs/

@@ -1,2 +1,3 @@
 /etc/nginx/snippets/control-room.conf
+/etc/nginx/snippets/control-room-proxy.conf
 /etc/nginx/sites-available/youtube.lan

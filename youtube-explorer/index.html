@@ -8,7 +8,7 @@
   :root {
     --bg: #0d0f12; --side: #121418; --card: #16191e; --card2: #1c2026; --border: #262b33;
     --text: #e7e9ee; --muted: #8b93a1; --dim: #5d6573;
-    --blue: #3b82f6; --blue-soft: #1d2a44; --red: #ef4444; --red-soft: #2a1618;
+    --blue: #3b82f6; --red: #ef4444;
     --green: #22c55e; --green-soft: #13261a; --amber: #f59e0b; --amber-soft: #2a2110;
     --radius: 10px;
   }
@@ -164,19 +164,21 @@
   .amt { display: block; color: #60a5fa; font-weight: 700; font-size: 13px; }
   .amt.member { color: var(--green); }
 
-  /* ---- Explorer ---- */
-  .ex { display: grid; grid-template-columns: 240px 1fr; gap: 16px; }
-  .ex .eps a { display: block; padding: 6px 10px; border-radius: 6px; color: var(--muted); font-size: 13px; }
-  .ex .eps a.on, .ex .eps a:hover { background: var(--card2); color: var(--text); text-decoration: none; }
-  .ex .eps .g { font-size: 10.5px; font-weight: 700; letter-spacing: .08em; color: var(--dim); text-transform: uppercase; margin: 12px 10px 4px; }
-  .ex .eps .c { float: right; font-size: 11px; color: var(--dim); } .ex .eps .c.hi { color: var(--amber); }
-  pre { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 12px; overflow: auto; font-size: 12px; max-height: 65vh; margin: 0; }
-  .tabs { display: flex; gap: 6px; margin: 12px 0; }
-  .tabs .btn.on { background: var(--blue); border-color: var(--blue); color: #fff; }
+  .toast { position: fixed; right: 16px; bottom: 16px; max-width: 420px; background: #1c2026; border: 1px solid #39414d; color: #e7e9ee;
+           padding: 12px 14px; border-radius: 8px; z-index: 9; font-size: 13px; box-shadow: 0 8px 24px rgba(0, 0, 0, .4); }
+  .toast.busy { background: #13261a; border-color: #1f5130; display: flex; gap: 12px; align-items: center; }
+  .rdrow { display: grid; grid-template-columns: 34px 1fr auto; gap: 8px; align-items: center; padding: 5px 8px; border-radius: 8px; border: 1px solid transparent; }
+  .rdrow.withtime { grid-template-columns: 34px 1fr 64px auto; }
+  .rdrow .tm { text-align: right; color: var(--muted); font-size: 12.5px; }
+  .rdrow.current { background: rgba(59, 130, 246, .16); border-color: rgba(59, 130, 246, .5); }
+  .rdrow.done { opacity: .55; }
+  .rdrow .n { text-align: center; font-weight: 700; color: var(--muted); }
+  .rdrow.current .n { color: var(--red); }
+  .rdrow input { width: 100%; margin: 0; }
+  .rdrow .acts { display: flex; gap: 4px; }
   td.path { font-family: ui-monospace, Consolas, monospace; font-size: 12px; white-space: nowrap; }
   .h3 { font-size: 13.5px; margin: 16px 0 6px; }
   .urlrow .mono { word-break: break-all; }
-  td.val { word-break: break-word; }
 
   @media (max-width: 800px) {
     .shell { grid-template-columns: 1fr; height: auto; }
@@ -187,7 +189,6 @@
     .board { grid-template-columns: 1fr; grid-template-rows: none; } .col { height: 360px; } .col.tall { grid-row: auto; }
     .bc { grid-template-columns: 1fr; } .bc img.th { width: 100%; }
     .kv { grid-template-columns: 110px 1fr; }
-    .ex { grid-template-columns: 1fr; }
   }
 </style>
 </head>
@@ -202,6 +203,8 @@
       <a href="#/preshow" data-r="preshow">Pre-show check</a>
       <a href="#/broadcasts" data-r="broadcasts">Live broadcasts</a>
       <a href="#/music" data-r="music">Music</a>
+      <a href="#/rundown" data-r="rundown">Rundown</a>
+      <a href="#/chapters" data-r="chapters">Chapters</a>
       <a href="#/overlays" data-r="overlays">Overlays</a>
       <a href="#/streams" data-r="streams">Streams &amp; keys</a>
       <div class="sec">After a stream</div>
@@ -209,13 +212,9 @@
       <a href="#/comments" data-r="comments">Comments</a>
       <a href="#/analytics" data-r="analytics">Analytics</a>
       <div class="sec">Setup</div>
+      <a href="#/api" data-r="api">API</a>
       <a href="#/settings" data-r="settings">Settings</a>
-      <a href="#/explorer" data-r="explorer">API explorer</a>
     </nav>
-    <div class="foot">
-      <div class="row"><span id="quota">Quota used: 0 units</span></div>
-      <div class="row"><span id="who" class="muted">Signed out</span><button class="btn sm" id="authBtn">Sign in</button></div>
-    </div>
   </aside>
   <main id="main">
     <div id="banner"></div>
@@ -243,7 +242,9 @@ const S = {
   me: null,   // server session: { email, channel: {...} } when signed in
   quota: +(store.sget('ytx.quota') || 0),
   channel: null, broadcasts: null, broadcastsAt: null,
-  chat: { broadcast: null, liveChatId: null, running: false, timer: null, pageToken: null, interval: +store.get('ytx.chatInterval5', 5),   // seconds between chat updates (default 5)
+  chat: { broadcast: null, liveChatId: null, running: false, timer: null, gen: 0,
+          // mode: stream (the server pushes messages) or poll (the fallback); es = the open stream; ids = messages already added
+          mode: 'stream', es: null, watch: null, ids: new Set(), unitsSeen: 0, pageToken: null, interval: +store.get('ytx.chatInterval5', 5),   // seconds between chat updates (default 5)
           all: [], questions: [], newViewers: [], supers: [], clicked: new Set(), lastPoll: null, error: null, seen: null, seeded: false,
           // Per column: follow = stick to the newest message; unseen drives the "↓ N new" button;
           // lastN = running number (m._n) of the newest message drawn; seq = last number handed out.
@@ -276,18 +277,32 @@ function statusPill(b) {
 const isLive = b => ['live', 'liveStarting'].includes(b.status?.lifeCycleStatus);
 const isUpcoming = b => ['ready', 'created', 'testing', 'testStarting'].includes(b.status?.lifeCycleStatus);
 
-function addQuota(n) { S.quota += n; store.sset('ytx.quota', S.quota); $('#quota').textContent = `Quota used: ~${num(S.quota)} units`; }
+function renderQuota() { const q = $('#quota'); if (q) q.textContent = `Quota used: ~${num(S.quota)} units`; }
+function addQuota(n) { S.quota += n; store.sset('ytx.quota', S.quota); renderQuota(); }
 
 class AuthError extends Error {}
+// every call to our server: sends the session cookie, reads a JSON answer
+async function request(url, method = 'GET', payload) {
+  const json = payload !== undefined;
+  const res = await fetch(url, { method, credentials: 'same-origin', cache: 'no-store',
+    headers: json ? { 'Content-Type': 'application/json' } : {}, body: json ? JSON.stringify(payload) : undefined });
+  const body = res.status === 204 ? {} : await res.json().catch(() => ({}));
+  return { res, body };
+}
+// sign-out style actions: says so if the server didn't do it
+async function post(url) {
+  try {
+    const { res, body } = await request(url, 'POST');
+    if (!res.ok) throw new Error(body.error || res.status);
+    return true;
+  } catch (e) { toast('That didn\'t work: ' + e.message); return false; }
+}
 async function api(path, params = {}, cost = 1, method = 'GET', payload) {
   if (!S.me) throw new AuthError('Sign in first.');
   const base = path.startsWith('/') ? path : DATA + path;
   const url = base + '?' + new URLSearchParams(Object.fromEntries(Object.entries(params).filter(([, v]) => v != null && v !== '')));
-  const res = await fetch(url, { method, credentials: 'same-origin',
-    headers: payload ? { 'Content-Type': 'application/json' } : {},
-    body: payload ? JSON.stringify(payload) : undefined });
+  const { res, body } = await request(url, method, payload);
   addQuota(cost);
-  const body = res.status === 204 ? {} : await res.json().catch(() => ({}));
   if (res.status === 401 && body.error?.errors?.[0]?.reason === 'signedOut') { setSignedOut(); throw new AuthError('Your session ended. Sign in again to continue.'); }
   if (res.status === 502 && ['refresh_failed', 'not_connected'].includes(body.error?.errors?.[0]?.reason)) {
     await loadMe(); renderBanner();
@@ -298,7 +313,6 @@ async function api(path, params = {}, cost = 1, method = 'GET', payload) {
     const e = new Error(`${res.status}${reason ? ' (' + reason + ')' : ''}: ${body.error?.message || res.statusText}`);
     e.reason = reason; e.status = res.status; throw e;
   }
-  body.__url = url;
   return body;
 }
 
@@ -322,33 +336,34 @@ async function getBroadcasts(force) {
 
 // =====================================================================
 //  Auth — handled by our server (/auth/*). It keeps the channel's long-lived
-//  token, so there is no hourly sign-in; this browser just holds a 30-day session.
+//  token, so there is no hourly sign-in; this browser just holds a session that lasts a few days.
 // =====================================================================
 async function loadMe() {
   try {
-    const r = await fetch('/auth/me', { credentials: 'same-origin', cache: 'no-store' });
-    const b = await r.json().catch(() => ({}));
-    S.me = r.ok && b.signedIn ? b : null;
-    S.authInfo = b;
+    const { res, body } = await request('/auth/me');
+    S.me = res.ok && body.signedIn ? body : null;
+    S.authInfo = body;
   } catch { S.me = null; S.authInfo = { error: true }; }
   renderAuth();
   return S.me;
 }
-function setSignedOut() { S.me = null; S.channel = null; S.broadcasts = null; stopChat(); muStopListening(); renderChan(); renderBanner(); }
+function setSignedOut() { rdStop(); S.me = null; S.channel = null; S.broadcasts = null; stopChat(); muStopListening(); renderChan(); renderBanner(); }
 // Sends the browser to Google (via our server) and back to the page you were on.
 function signIn(reconnect = false) {
   location.href = '/auth/login?return=' + encodeURIComponent('/' + location.hash) + (reconnect ? '&reconnect=1' : '');
 }
 async function signOut() {
-  await fetch('/auth/logout', { method: 'POST', credentials: 'same-origin' }).catch(() => {});
+  if (!await post('/auth/logout')) return;
   setSignedOut(); route();
 }
 function renderAuth() {
-  $('#authBtn').textContent = S.me ? 'Sign out' : 'Sign in';
-  $('#who').textContent = S.me ? S.me.email || 'Signed in' : 'Signed out';
-  $('#who').title = S.me ? `Signed in as ${S.me.email}` : '';
+  const b = $('#authBtn'), w = $('#who');
+  if (b) { b.textContent = S.me ? 'Sign out' : 'Sign in'; b.onclick = () => S.me ? signOut() : signIn(); }
+  if (w) {
+    w.textContent = S.me ? S.me.email || 'Signed in' : 'Signed out';
+    w.title = S.me ? `Signed in as ${S.me.email}` : '';
+  }
 }
-$('#authBtn').onclick = () => S.me ? signOut() : signIn();
 function renderChan() {
   const c = S.channel;
   $('#chan').innerHTML = c
@@ -366,22 +381,47 @@ function renderBanner() {
 
 function toast(msg) {
   const t = document.createElement('div');
-  t.style.cssText = 'position:fixed;right:16px;bottom:16px;max-width:420px;background:#1c2026;border:1px solid #39414d;color:#e7e9ee;padding:12px 14px;border-radius:8px;z-index:9;font-size:13px;box-shadow:0 8px 24px #0008';
-  t.textContent = msg; document.body.appendChild(t); setTimeout(() => t.remove(), 7000);
+  t.className = 'toast'; t.textContent = msg; document.body.appendChild(t); setTimeout(() => t.remove(), 7000);
 }
+// A dialog over the page. Escape, a click outside it, or a [data-a=no] button answers `cancel`;
+// `setup(overlay, done)` wires up the rest and calls done(value).
+function openModal(html, cancel, setup) {
+  return new Promise(resolve => {
+    const o = document.createElement('div');
+    o.className = 'modal'; o.innerHTML = html;
+    const done = v => { o.remove(); document.removeEventListener('keydown', key); resolve(v); };
+    const key = e => { if (e.key === 'Escape') done(cancel); };
+    document.addEventListener('keydown', key);
+    o.onclick = e => { if (e.target === o || e.target.closest('[data-a=no]')) done(cancel); };
+    document.body.appendChild(o);
+    setup(o, done);
+  });
+}
+async function copyText(button, text, failed) {
+  try { await navigator.clipboard.writeText(text); button.textContent = 'Copied'; setTimeout(() => button.textContent = 'Copy', 1500); }
+  catch { toast(failed); }
+}
+// unfinished broadcasts that use a stream key
+const boundTo = (broadcasts, streamId) => broadcasts.filter(b => b.contentDetails?.boundStreamId === streamId && b.status?.lifeCycleStatus !== 'complete');
 
 // =====================================================================
 //  Router
 // =====================================================================
 const V = () => $('#view');
 const views = {};
+let nav = 0;   // counts page changes
+// call when a page starts loading; the result says whether it is still the page being shown
+const pageGuard = () => { const me = nav; return () => me === nav; };
 function route() {
+  nav++;
   const [name, arg] = (location.hash.replace(/^#\/?/, '') || 'dashboard').split('/');
   document.querySelectorAll('#nav a').forEach(a => a.classList.toggle('on', a.dataset.r === (name === 'broadcast' ? 'broadcasts' : name)));
   if (name !== 'music') muStopListening();   // the live player feed is only needed on the Music page
+  if (name !== 'rundown' && name !== 'chapters') rdStop();
   const fn = views[name] || views.dashboard;
   if (!S.me) { signInView(); return; }
-  Promise.resolve(fn(arg)).catch(showError);
+  const here = pageGuard();
+  Promise.resolve(fn(arg)).catch(e => { if (here() || e instanceof AuthError) showError(e); });
 }
 window.addEventListener('hashchange', route);
 function showError(e) {
@@ -400,9 +440,10 @@ function signInView(msg) {
       ${a.error ? '<p class="err">Can\'t reach the control-room server. Check that it\'s running, then reload.</p>'
         : a.configured === false ? '<p class="err">Sign-in isn\'t set up on the server yet (the Google client secret is missing).</p>' : ''}
       <button class="btn primary" onclick="signIn()">Sign in with Google</button>
+      <button class="btn ghost" onclick="showWelcome()">Google setup guide</button>
       <p class="note" style="margin-top:12px">${a.channelConnected === false
-        ? 'The first sign-in connects your YouTube channel to this control room. Pick the account (or Brand Account) that owns the channel and leave every permission box ticked.'
-        : 'You\'ll stay signed in on this browser for 30 days. The YouTube connection itself never times out during a show.'}</p></div></div>`;
+        ? 'The first sign-in connects your YouTube channel to this control room (the server only accepts the channel approved in its settings). Pick the account (or Brand Account) that owns the channel and leave every permission box ticked.'
+        : `You'll stay signed in on this browser for up to ${Number(a.sessionDays) || 7} days. The YouTube connection itself never times out during a show.`}</p></div></div>`;
 }
 const loading = (title, wide) => { V().innerHTML = `<div class="page${wide ? ' wide' : ''}"><h1>${esc(title)}</h1><p class="sub">Loading…</p></div>`; };
 
@@ -410,6 +451,7 @@ const loading = (title, wide) => { V().innerHTML = `<div class="page${wide ? ' w
 //  Dashboard
 // =====================================================================
 views.dashboard = async () => {
+  const here = pageGuard();
   loading('Dashboard');
   const [ch, bcs] = await Promise.all([getChannel(), getBroadcasts().catch(() => [])]);
   let an = null;
@@ -418,8 +460,9 @@ views.dashboard = async () => {
       metrics: 'views,estimatedMinutesWatched,subscribersGained,subscribersLost,likes,comments' }, 0);
     an = Object.fromEntries(r.columnHeaders.map((c, i) => [c.name, r.rows?.[0]?.[i] ?? 0]));
   } catch {}
-  const live = bcs.filter(isLive), next = bcs.filter(b => isUpcoming(b))[0];
+  const live = bcs.filter(isLive), next = bcs.find(isUpcoming);
   const st = ch?.statistics || {};
+  if (!here()) return;
   V().innerHTML = `<div class="page">
     <div class="bar" style="justify-content:space-between"><h1>Dashboard</h1>
       <button class="btn primary" onclick="newLivestream()">+ New livestream</button></div><p class="sub">${esc(ch?.snippet?.title)} ${ch?.snippet?.customUrl ? '· ' + esc(ch.snippet.customUrl) : ''}</p>
@@ -440,7 +483,13 @@ views.dashboard = async () => {
       <div class="tile"><div class="l">Likes · comments</div><div class="v">${compact(an.likes)} · ${compact(an.comments)}</div></div>
     </div><p class="note"><a href="#/analytics">More analytics →</a></p>`
     : '<div class="card note">Analytics unavailable. Enable the <b>YouTube Analytics API</b> in Google Cloud to see these numbers.</div>'}
+    <h2>Account</h2>
+    <div class="card" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+      <div><div id="who" class="muted">Signed out</div><div id="quota" class="note">Quota used: 0 units</div></div>
+      <button class="btn sm" id="authBtn">Sign in</button>
+    </div>
   </div>`;
+  renderAuth(); renderQuota();
 };
 function bcCard(b, label) {
   const sn = b.snippet, mon = S.chat.running && S.chat.broadcast?.id === b.id;
@@ -484,27 +533,35 @@ function goLiveBtns(b) {
 }
 // A toast that stays up and can be updated while a multi-step action runs.
 function progress(msg) {
-  const t = document.createElement('div');
-  t.style.cssText = 'position:fixed;right:16px;bottom:16px;max-width:420px;background:#13261a;border:1px solid #1f5130;color:#e7e9ee;padding:12px 14px;border-radius:8px;z-index:9;font-size:13px;box-shadow:0 8px 24px #0008';
-  t.textContent = msg; document.body.appendChild(t);
-  return { set: m => { t.textContent = m; }, close: () => t.remove() };
+  const t = document.createElement('div'), text = document.createElement('span'), stop = document.createElement('button');
+  t.className = 'toast busy'; text.textContent = msg;
+  stop.className = 'btn sm'; stop.textContent = 'Stop waiting'; stop.hidden = true;
+  t.append(text, stop); document.body.appendChild(t);
+  const p = { cancelled: false, set: m => { text.textContent = m; }, waiting: on => { stop.hidden = !on; }, close: () => t.remove() };
+  stop.onclick = () => { p.cancelled = true; stop.disabled = true; p.set('Stopping…'); };
+  return p;
 }
+const STOPPED = 'Stopped waiting. YouTube may still switch the broadcast, so check it before trying again.';
 async function transition(id, to) {
-  try { await api('liveBroadcasts/transition', { broadcastStatus: to, id, part: 'status' }, 50, 'POST'); }
+  try { await api('liveBroadcasts/transition', { broadcastStatus: to, id, part: 'status' }, 1, 'POST'); }
   catch (e) { if (e.reason !== 'redundantTransition') throw e; }   // already there — fine
 }
 // Polls until the broadcast reaches one of `want` (YouTube takes a few seconds to switch).
 async function waitForStatus(id, want, p, label) {
   const until = Date.now() + 90e3;
-  while (Date.now() < until) {
-    const b = (await api('liveBroadcasts', { part: 'status', id })).items?.[0];
-    const s = b?.status?.lifeCycleStatus;
-    if (want.includes(s)) return b;
-    if (s === 'complete' || s === 'revoked') throw new Error(`The broadcast ended up "${s}".`);
-    p.set(`${label} (YouTube says: ${s})…`);
-    await new Promise(r => setTimeout(r, 3000));
-  }
-  throw new Error('YouTube is taking longer than usual. Check the broadcast in a moment — it may still switch.');
+  p.waiting(true);
+  try {
+    while (Date.now() < until) {
+      if (p.cancelled) throw new Error(STOPPED);
+      const b = (await api('liveBroadcasts', { part: 'status', id })).items?.[0];
+      const s = b?.status?.lifeCycleStatus;
+      if (want.includes(s)) return b;
+      if (s === 'complete' || s === 'revoked') throw new Error(`The broadcast ended up "${s}".`);
+      if (!p.cancelled) p.set(`${label} (YouTube says: ${s})…`);
+      await new Promise(r => setTimeout(r, 3000));
+    }
+    throw new Error('YouTube is taking longer than usual. Check the broadcast in a moment — it may still switch.');
+  } finally { p.waiting(false); }
 }
 // Checks the bound stream key is receiving video; returns the stream or null (after explaining why).
 async function encoderReady(b) {
@@ -548,7 +605,7 @@ async function goLive(id) {
   } catch (e) {
     p?.close();
     if (e instanceof AuthError) { showError(e); return; }
-    toast(e.reason === 'errorStreamInactive' ? 'YouTube stopped receiving video from the encoder. Check the encoder and try again.'
+    toast(e.message === STOPPED ? STOPPED : e.reason === 'errorStreamInactive' ? 'YouTube stopped receiving video from the encoder. Check the encoder and try again.'
       : e.reason === 'invalidTransition' ? 'YouTube refused to go live from the broadcast\'s current state. Wait a few seconds and try again.'
       : 'Could not go live: ' + e.message);
     S.broadcasts = null; route();
@@ -569,7 +626,7 @@ async function startPreview(id) {
   } catch (e) {
     p?.close();
     if (e instanceof AuthError) { showError(e); return; }
-    toast('Could not start the preview: ' + e.message);
+    toast(e.message === STOPPED ? STOPPED : 'Could not start the preview: ' + e.message);
     S.broadcasts = null; route();
   }
 }
@@ -586,15 +643,12 @@ function newLivestreamForm(streams) {
   const active = streams.find(s => s.status?.streamStatus === 'active');
   const defKey = streams.some(s => s.id === P.streamId) ? P.streamId : active?.id || streams[0]?.id || '';
   const chk = (k, d) => (P[k] ?? d) ? 'checked' : '';
-  return new Promise(resolve => {
-    const o = document.createElement('div');
-    o.className = 'modal';
-    o.innerHTML = `<form class="dlg wide" role="dialog" aria-modal="true">
+  return openModal(`<form class="dlg wide" role="dialog" aria-modal="true">
       <h3>New livestream</h3>
       <p>Creates the broadcast on YouTube and connects it to a stream key. You go live from the control room afterwards.</p>
 
       <label class="meta" for="nl-t">Title</label>
-      <input id="nl-t" maxlength="100" required placeholder="e.g. 11 News at 6">
+      <input id="nl-t" maxlength="100" required>
       <label class="meta" for="nl-d">Description <span class="dim">(optional)</span></label>
       <textarea id="nl-d" maxlength="5000" placeholder="Shown under the video on YouTube"></textarea>
 
@@ -634,15 +688,11 @@ function newLivestreamForm(streams) {
 
       <div class="err" id="nl-err" style="margin-bottom:10px"></div>
       <div class="bar" style="justify-content:flex-end"><button type="button" class="btn" data-a="no">Cancel</button>
-        <button type="submit" class="btn primary" disabled>Create livestream</button></div></form>`;
+        <button type="submit" class="btn primary" disabled>Create livestream</button></div></form>`, null, (o, done) => {
     const $o = s => o.querySelector(s);
-    const done = v => { o.remove(); document.removeEventListener('keydown', key); resolve(v); };
-    const key = e => { if (e.key === 'Escape') done(null); };
-    document.addEventListener('keydown', key);
     const go = $o('[type=submit]'), t = $o('#nl-t'), at = $o('#nl-at'), err = $o('#nl-err');
     t.oninput = () => go.disabled = !t.value.trim();
     o.querySelectorAll('[name=nl-when]').forEach(r => r.onchange = () => at.style.display = $o('[name=nl-when]:checked').value === 'later' ? '' : 'none');
-    o.onclick = e => { if (e.target === o || e.target.dataset.a === 'no') done(null); };
     $o('form').onsubmit = e => {
       e.preventDefault(); err.textContent = '';
       const later = $o('[name=nl-when]:checked').value === 'later';
@@ -658,7 +708,7 @@ function newLivestreamForm(streams) {
       store.set('ytx.newLive', JSON.stringify(prefs));
       done(v);
     };
-    document.body.appendChild(o); t.focus();
+    t.focus();
   });
 }
 
@@ -669,7 +719,7 @@ async function newLivestream() {
     const v = await newLivestreamForm(streams);
     if (!v) return;
     p = progress('Creating the livestream…');
-    created = await api('liveBroadcasts', { part: 'snippet,status,contentDetails' }, 50, 'POST', {
+    created = await api('liveBroadcasts', { part: 'snippet,status,contentDetails' }, 1, 'POST', {
       snippet: { title: v.title, description: v.description, scheduledStartTime: v.start },
       status: { privacyStatus: v.privacy, selfDeclaredMadeForKids: v.kids },
       contentDetails: { enableDvr: v.dvr, enableAutoStart: v.autoStart, enableAutoStop: v.autoStop, latencyPreference: v.latency,
@@ -678,7 +728,7 @@ async function newLivestream() {
     const problems = [];
     if (v.streamId) {
       p.set('Connecting the stream key…');
-      try { await api('liveBroadcasts/bind', { id: created.id, streamId: v.streamId, part: 'id,contentDetails' }, 50, 'POST'); }
+      try { await api('liveBroadcasts/bind', { id: created.id, streamId: v.streamId, part: 'id,contentDetails' }, 1, 'POST'); }
       catch (e) { problems.push('the stream key couldn\'t be connected (' + e.message + ') — connect one in YouTube Studio'); }
     }
     if (v.file) {
@@ -722,8 +772,7 @@ async function endBroadcast(id) {
       typeToConfirm: 'STOP',
     });
     if (!ok) return;
-    if (!signedIn()) return;
-    await api('liveBroadcasts/transition', { broadcastStatus: 'complete', id, part: 'status' }, 50, 'POST');
+    await api('liveBroadcasts/transition', { broadcastStatus: 'complete', id, part: 'status' }, 1, 'POST');
     toast(`Stopped the livestream "${b.snippet.title}".`);
     if (S.chat.broadcast?.id === id) { stopChat(); S.chat.ended = true; S.chat.error = null; }   // no point reading its chat any more
     S.broadcasts = null;   // force a fresh list
@@ -740,28 +789,15 @@ async function endBroadcast(id) {
 //  Delete a broadcast (needs the manage permission; asked for on first use)
 // =====================================================================
 function confirmModal({ title, body, confirmText, typeToConfirm }) {
-  return new Promise(resolve => {
-    const o = document.createElement('div');
-    o.className = 'modal';
-    o.innerHTML = `<div class="dlg" role="dialog" aria-modal="true">
+  return openModal(`<div class="dlg" role="dialog" aria-modal="true">
       <h3>${esc(title)}</h3><p>${body}</p>
       ${typeToConfirm ? `<label class="meta" for="mconf">Type <b>${esc(typeToConfirm)}</b> to confirm</label><input id="mconf" autocomplete="off" spellcheck="false">` : ''}
       <div class="bar" style="justify-content:flex-end"><button class="btn" data-a="no">Cancel</button>
-        <button class="btn danger-solid" data-a="yes" ${typeToConfirm ? 'disabled' : ''}>${esc(confirmText)}</button></div></div>`;
-    const done = v => { o.remove(); document.removeEventListener('keydown', key); resolve(v); };
-    const key = e => { if (e.key === 'Escape') done(false); };
-    document.addEventListener('keydown', key);
-    o.onclick = e => { if (e.target === o) done(false); const a = e.target.closest('[data-a]'); if (a && !a.disabled) done(a.dataset.a === 'yes'); };
-    document.body.appendChild(o);
+        <button class="btn danger-solid" data-a="yes" ${typeToConfirm ? 'disabled' : ''}>${esc(confirmText)}</button></div></div>`, false, (o, done) => {
     const inp = o.querySelector('#mconf'), yes = o.querySelector('[data-a=yes]');
+    yes.onclick = () => done(true);
     if (inp) { inp.oninput = () => yes.disabled = inp.value.trim() !== typeToConfirm; inp.focus(); } else o.querySelector('[data-a=no]').focus();
   });
-}
-
-// The server's YouTube connection always has the manage permission, so changes only need a sign-in.
-function signedIn() {
-  if (S.me) return true;
-  toast('Sign in first.'); return false;
 }
 
 async function deleteBroadcast(id) {
@@ -780,8 +816,7 @@ async function deleteBroadcast(id) {
       typeToConfirm: complete ? 'DELETE' : null,
     });
     if (!ok) return;
-    if (!signedIn()) return;
-    await api('liveBroadcasts', { id }, 50, 'DELETE');
+    await api('liveBroadcasts', { id }, 1, 'DELETE');
     if (S.chat.broadcast?.id === id) { stopChat(); S.chat.broadcast = null; S.chat.liveChatId = null; }
     S.broadcasts = (S.broadcasts || []).filter(x => x.id !== id);
     toast(`Deleted "${b.snippet.title}".`);
@@ -797,8 +832,10 @@ async function deleteBroadcast(id) {
 // =====================================================================
 views.broadcasts = async (arg, force) => {
   if (arg === 'chat') return chatBoard();   // #/broadcasts/chat — the chat board for the broadcast being monitored
+  const here = pageGuard();
   if (!S.broadcasts) loading('Live broadcasts');
   const bcs = await getBroadcasts(force);
+  if (!here()) return;
   const c = S.chat, mon = c.broadcast && (c.running || c.all.length);
   V().innerHTML = `<div class="page">
     <div class="bar" style="justify-content:space-between"><h1>Live broadcasts</h1>
@@ -816,11 +853,13 @@ views.broadcasts = async (arg, force) => {
 };
 
 views.broadcast = async id => {
+  const here = pageGuard();
   loading('Broadcast');
   const [b, v] = await Promise.all([
     api('liveBroadcasts', { part: 'snippet,contentDetails,status,statistics,monetizationDetails', id }).then(r => r.items?.[0]),
     api('videos', { part: 'liveStreamingDetails,statistics,status', id }).then(r => r.items?.[0]),
   ]);
+  if (!here()) return;
   if (!b) throw new Error('Broadcast not found.');
   const sn = b.snippet, cd = b.contentDetails || {}, ls = v?.liveStreamingDetails || {};
   const mon = S.chat.running && S.chat.broadcast?.id === id;
@@ -887,16 +926,21 @@ async function startChatFor(id) {
     stopChat();
     const sameChat = S.chat.liveChatId === b.snippet.liveChatId;
     Object.assign(S.chat, { broadcast: b, liveChatId: b.snippet.liveChatId, running: true, error: null, ended: false, statusAt: 0, since: new Date(),
-      ...(sameChat ? {} : { pageToken: null, all: [], questions: [], newViewers: [], supers: [], seeded: false,
+      ...(sameChat ? {} : { pageToken: null, ids: new Set(), all: [], questions: [], newViewers: [], supers: [], seeded: false,
             clicked: new Set(store.sget('ytx.clicked.' + b.snippet.liveChatId) || []) }) });
     const key = 'ytx.seen.' + (S.channel?.id || 'x');
     S.chat.seenKey = key;
     try { S.chat.seen = new Set(JSON.parse(store.get(key, '[]'))); } catch { S.chat.seen = new Set(); }
     location.hash = CHAT_BOARD; route();
-    pollChat();
+    runChat();
   } catch (e) { showError(e); }
 }
-function stopChat() { clearTimeout(S.chat.timer); S.chat.timer = null; S.chat.running = false; }
+// `gen` changes with every stop, so a request still in flight from before knows to give up
+function stopChat() {
+  const c = S.chat;
+  clearTimeout(c.timer); clearTimeout(c.watch); c.es?.close();
+  c.timer = c.watch = c.es = null; c.running = false; c.gen++;
+}
 // The livestream is over: stop polling (saves quota) and say so. The board keeps its messages.
 function chatOver() {
   const c = S.chat, was = c.running;
@@ -906,46 +950,126 @@ function chatOver() {
   if (onChatBoard()) chatBoard();
 }
 
+// Adds messages to the board's lists, whichever way they arrived.
+function addMessages(items) {
+  const c = S.chat;
+  const firstSession = c.seen.size === 0 && !c.seeded;
+  let newAuthor = false;
+  for (const m of items) {
+    if (c.ids.has(m.id)) continue;   // a reconnect sends recent messages again
+    c.ids.add(m.id);
+    m._n = ++c.seq;   // running number: the board draws "newer than the last one shown", so trimming old messages never stalls it
+    c.all.push(m);
+    if (isQuestion(m)) c.questions.push(m);
+    if (SUPER_TYPES.includes(m.snippet.type)) c.supers.push(m);
+    const aid = m.authorDetails?.channelId;
+    if (aid && !c.seen.has(aid)) { c.seen.add(aid); newAuthor = true; if (!firstSession && !m.authorDetails.isChatOwner) c.newViewers.push(m); }
+  }
+  // keep memory bounded on long shows (the columns only ever show the newest MAX_SHOWN)
+  if (c.ids.size > 5000) c.ids = new Set([...c.ids].slice(-4000));
+  if (c.seen.size > 25000) c.seen = new Set([...c.seen].slice(-20000));
+  for (const [k, max] of [['all', 2000], ['questions', 1000], ['newViewers', 1000], ['supers', 1000]]) if (c[k].length > max) c[k].splice(0, c[k].length - max);
+  if (newAuthor) store.set(c.seenKey, JSON.stringify([...c.seen].slice(-20000)));   // only when someone new chatted
+}
+function drawChat() {
+  if (!onChatBoard()) return;
+  renderChatBoard();
+  // ask the server how many overlays are open at most every 30 s, not on every chat update
+  if (Date.now() - (OV.checkedAt || 0) > 30e3) { OV.checkedAt = Date.now(); refreshOverlayStatus(); } else drawOverlayStatus();
+}
+// YouTube keeps the chat open for a while after a stream ends, so also watch the broadcast itself (1 unit a minute).
+// Returns true when the broadcast is over.
+async function broadcastOver() {
+  const c = S.chat, gen = c.gen;
+  c.statusAt = Date.now();
+  const b = (await api('liveBroadcasts', { part: 'status', id: c.broadcast.id })).items?.[0];
+  if (gen !== c.gen) return false;
+  if (b) c.broadcast.status = b.status;
+  return !b || ['complete', 'revoked'].includes(b.status?.lifeCycleStatus);
+}
+
+// Starts reading the chat: as a stream, falling back to polling if that doesn't work.
+function runChat() {
+  const c = S.chat;
+  c.mode = 'stream';
+  streamChat();
+}
+function pollInstead(why) {
+  const c = S.chat;
+  if (!c.running) return;
+  clearTimeout(c.watch); c.es?.close(); c.es = null;
+  c.mode = 'poll';
+  toast(`Live chat streaming isn't working${why ? ' (' + why + ')' : ''}, so chat now updates every ${c.interval} seconds.`);
+  if (onChatBoard()) chatBoard();
+  pollChat();
+}
+function streamChat(attempt = 0) {
+  const c = S.chat; if (!c.running) return;
+  const gen = c.gen, stale = () => gen !== c.gen;
+  const es = c.es = new EventSource('/api/chat/stream?liveChatId=' + encodeURIComponent(c.liveChatId));
+  es.addEventListener('hello', e => { if (!stale()) c.unitsSeen = JSON.parse(e.data).units; });
+  es.addEventListener('messages', e => {
+    if (stale()) return;
+    attempt = 0; addMessages(JSON.parse(e.data).items); c.lastPoll = new Date(); c.error = null; drawChat();
+  });
+  es.addEventListener('status', e => {
+    if (stale()) return;
+    const s = JSON.parse(e.data);
+    if (s.units > c.unitsSeen) addQuota(s.units - c.unitsSeen);
+    c.unitsSeen = s.units;
+    if (s.ready) { c.seeded = true; c.lastPoll = new Date(); c.error = null; attempt = 0; }
+    if (s.state === 'ended') return chatOver();
+    if (s.state === 'failed') return pollInstead(s.error);
+    if (s.state === 'quota') { c.error = 'The daily YouTube API quota is used up. It resets at midnight Pacific time.'; stopChat(); if (onChatBoard()) chatBoard(); return; }
+    drawChat();
+  });
+  es.onerror = () => {
+    if (stale()) return;
+    if (es.readyState !== EventSource.CLOSED) { c.error = 'Reconnecting to the control-room server…'; drawChat(); return; }
+    // the server refused the stream (signed out, switched off, or restarting)
+    loadMe().then(me => {
+      if (stale()) return;
+      if (!me) { setSignedOut(); signInView('Your session ended. Sign in again to continue.'); return; }
+      if (attempt >= 2) return pollInstead();
+      c.timer = setTimeout(() => { if (!stale()) streamChat(attempt + 1); }, 5000);
+    });
+  };
+  const check = async () => {
+    try { if (await broadcastOver()) { if (!stale()) chatOver(); return; } }
+    catch (e) { if (e instanceof AuthError) { showError(e); return; } }
+    if (!stale()) c.watch = setTimeout(check, 60e3);
+  };
+  clearTimeout(c.watch); c.watch = setTimeout(check, 60e3);
+  drawChat();
+}
+
 async function pollChat() {
   const c = S.chat; if (!c.running) return;
+  const gen = c.gen, stale = () => gen !== c.gen;
+  clearTimeout(c.timer);
   let wait = c.interval * 1000;
   try {
     const r = await api('liveChat/messages', { liveChatId: c.liveChatId, part: 'snippet,authorDetails', maxResults: 2000, pageToken: c.pageToken }, CHAT_COST);
+    if (stale()) return;
     c.pageToken = r.nextPageToken; c.lastPoll = new Date(); c.error = null;
-    const firstSession = c.seen.size === 0 && !c.seeded;
-    let newAuthor = false;
-    for (const m of r.items || []) {
-      m._n = ++c.seq;   // running number: the board draws "newer than the last one shown", so trimming old messages never stalls it
-      c.all.push(m);
-      if (isQuestion(m)) c.questions.push(m);
-      if (SUPER_TYPES.includes(m.snippet.type)) c.supers.push(m);
-      const aid = m.authorDetails.channelId;
-      if (!c.seen.has(aid)) { c.seen.add(aid); newAuthor = true; if (!firstSession && !m.authorDetails.isChatOwner) c.newViewers.push(m); }
-    }
+    addMessages(r.items || []);
     c.seeded = true;
-    // keep memory bounded on long shows (the columns only ever show the newest MAX_SHOWN)
-    for (const [k, max] of [['all', 2000], ['questions', 1000], ['newViewers', 1000], ['supers', 1000]]) if (c[k].length > max) c[k].splice(0, c[k].length - max);
-    if (newAuthor) store.set(c.seenKey, JSON.stringify([...c.seen].slice(-20000)));   // only when someone new chatted
     if (r.offlineAt) { chatOver(); return; }
     wait = Math.max(wait, r.pollingIntervalMillis || 0);
-    // YouTube keeps the chat open for a while after a stream ends, so also watch the broadcast itself (1 unit a minute)
     if (Date.now() - (c.statusAt || 0) > 60e3) {
-      c.statusAt = Date.now();
-      const b = (await api('liveBroadcasts', { part: 'status', id: c.broadcast.id })).items?.[0];
-      if (b) c.broadcast.status = b.status;
-      if (!b || ['complete', 'revoked'].includes(b.status?.lifeCycleStatus)) { chatOver(); return; }
+      const over = await broadcastOver();
+      if (stale()) return;
+      if (over) { chatOver(); return; }
     }
   } catch (e) {
+    if (e instanceof AuthError) { showError(e); return; }
+    if (stale()) return;
     if (e.reason === 'liveChatEnded' || e.reason === 'liveChatNotFound') { chatOver(); return; }
     c.error = e.message;
-    if (e instanceof AuthError || e.reason === 'quotaExceeded') stopChat();
+    if (e.reason === 'quotaExceeded') stopChat();
     else wait = Math.max(wait, 30e3);
   }
-  if (onChatBoard()) {
-    renderChatBoard();
-    // ask the server how many overlays are open at most every 30 s, not on every chat update
-    if (Date.now() - (OV.checkedAt || 0) > 30e3) { OV.checkedAt = Date.now(); refreshOverlayStatus(); } else drawOverlayStatus();
-  }
+  drawChat();
   if (c.running) c.timer = setTimeout(pollChat, wait);
 }
 
@@ -971,8 +1095,8 @@ async function chatBoard() {
     <div class="bar" style="justify-content:space-between;margin-top:8px">
       <div class="meta" id="chatStatus"></div>
       <div class="bar">
-        <label class="meta">Every <select id="ivl">${[5, 10, 20, 30, 60].map(s => `<option value="${s}" ${s === c.interval ? 'selected' : ''}>${s}s</option>`).join('')}</select></label>
-        <span class="meta" id="rate" title="Each chat update costs about ${CHAT_COST} units; the channel gets 10,000 a day">${rateText(c.interval)}</span>
+        ${c.mode === 'poll' ? `<label class="meta">Every <select id="ivl">${[5, 10, 20, 30, 60].map(s => `<option value="${s}" ${s === c.interval ? 'selected' : ''}>${s}s</option>`).join('')}</select></label>` : '<span class="pill ok">Streaming</span>'}
+        <span class="meta" id="rate" title="Each chat ${c.mode === 'poll' ? 'update' : 'stream connection (about every ' + STREAM_SECONDS + ' seconds)'} costs about ${CHAT_COST} units; your Google Cloud project gets 10,000 a day">${rateText(c.mode === 'poll' ? c.interval : STREAM_SECONDS)}</span>
         ${c.running ? '<button class="btn sm" id="stop" title="Stops reading chat here. The broadcast keeps going.">Stop chat monitoring</button>' : '<button class="btn sm" id="resume">Resume</button>'}
         <button class="btn sm" id="clr">Clear the board</button>
         <button class="btn sm ghost" id="chg">Change broadcast</button>
@@ -991,10 +1115,10 @@ async function chatBoard() {
     }, { passive: true });
     $('#j-' + id).onclick = () => { c.follow[id] = true; c.unseen[id] = 0; el.scrollTop = el.scrollHeight; updateJump(id); };
   }
-  $('#ivl').onchange = e => { c.interval = +e.target.value; store.set('ytx.chatInterval5', c.interval);
+  const iv = $('#ivl'); if (iv) iv.onchange = e => { c.interval = +e.target.value; store.set('ytx.chatInterval5', c.interval);
     $('#rate').innerHTML = rateText(c.interval); };
   const st = $('#stop'); if (st) st.onclick = () => { stopChat(); chatBoard(); };
-  const rs = $('#resume'); if (rs) rs.onclick = () => { c.running = true; c.error = null; c.ended = false; c.statusAt = 0; chatBoard(); pollChat(); };
+  const rs = $('#resume'); if (rs) rs.onclick = () => { c.running = true; c.error = null; c.ended = false; c.statusAt = 0; runChat(); chatBoard(); };
   $('#clr').onclick = () => { c.all = []; c.questions = []; c.newViewers = []; c.supers = [];
     c.clicked = new Set(); store.sset('ytx.clicked.' + c.liveChatId, null);
     c.lastN = {}; c.unseen = {}; c.follow = { all: true, q: true, new: true, sup: true }; renderChatBoard(); };
@@ -1010,14 +1134,11 @@ async function chatBoard() {
 //  On-screen overlay (relay at /overlay/api, overlay page at /overlay/)
 // =====================================================================
 // Your control-room sign-in is what allows changing the overlay (no separate key).
-const OV = { viewers: null, overlayKey: null, onScreen: null, error: null };
+const OV = { viewers: null, onScreen: null, error: null };
 
 async function ovCall(path, method = 'GET', payload) {
   if (!S.me) throw new Error('Sign in to control the on-screen overlay.');
-  const res = await fetch('/overlay/api' + path, { method, credentials: 'same-origin',
-    headers: payload ? { 'Content-Type': 'application/json' } : {},
-    body: payload ? JSON.stringify(payload) : undefined });
-  const body = await res.json().catch(() => ({}));
+  const { res, body } = await request('/overlay/api' + path, method, payload);
   if (res.status === 403) throw new Error('The overlay server didn\'t accept your sign-in. Reload the page and sign in again.');
   if (!res.ok) throw new Error('Overlay server error: ' + (body.error || res.status));
   if (body.viewers != null) OV.viewers = body.viewers;
@@ -1025,7 +1146,7 @@ async function ovCall(path, method = 'GET', payload) {
 }
 async function overlayInfo() {
   const r = await ovCall('/info');
-  OV.overlayKey = r.overlayKey; OV.onScreen = r.message?.id || null; OV.error = null;
+  OV.onScreen = r.message?.id || null; OV.error = null; OV.roles = r.roles || null;
   return r;
 }
 // Draws the overlay status pill and the ON SCREEN marker from what we already know.
@@ -1051,6 +1172,7 @@ function findMsg(id) {
 }
 function markClicked(id) {
   const c = S.chat; c.clicked.add(id);
+  if (c.clicked.size > 2500) c.clicked = new Set([...c.clicked].slice(-2000));
   document.querySelectorAll(`.msg[data-id="${CSS.escape(id)}"]`).forEach(m => m.classList.add('clicked'));
   store.sset('ytx.clicked.' + c.liveChatId, [...c.clicked].slice(-2000));
 }
@@ -1081,26 +1203,28 @@ const urlRow = (url, extra = '') => `<div class="urlrow"><span class="mono">${es
 const optRow = (opt, what) => `<tr><td class="path">${opt}</td><td class="val">${what}</td></tr>`;
 
 views.overlays = async () => {
+  const here = pageGuard();
   loading('Overlays');
   let pages = null, err = null;
   try { await overlayInfo(); pages = (await muCall('/library')).pages; } catch (e) { err = e.message; }
+  if (!here()) return;
   if (err) { V().innerHTML = `<div class="page"><h1>Overlays</h1><div class="card"><div class="err">${esc(err)}</div></div></div>`; return; }
-  const k = encodeURIComponent(OV.overlayKey), host = `https://${location.host}`;
-  const chat = `${host}/overlay/?key=${k}`, music = `${host}/overlay/music/?key=${k}`;
-  const open = OV.viewers, np = pages?.total || 0, chatPages = Math.max(0, open - np);
+  const host = `https://${location.host}`;
+  const chat = `${host}/overlay/`, music = `${host}/overlay/music/`, rundown = `${host}/overlay/rundown/`, chapters = `${host}/overlay/chapters/`;
+  const open = OV.viewers, np = pages?.total || 0, rp = OV.roles?.rundown || 0, cp = OV.roles?.chapters || 0, chatPages = Math.max(0, open - np - rp - cp);
   V().innerHTML = `<div class="page" style="max-width:900px">
     <h1>Overlays</h1>
     <p class="sub">The on-screen graphics are web pages. Add each one to your keyer (or OBS, vMix, TriCaster) as a browser source and the control room drives it.</p>
 
     <div class="card">
       <div class="bar"><span class="pill ${open ? 'ok' : 'warn'}">${open ? open + ' page' + (open === 1 ? '' : 's') + ' connected' : 'No overlay page open'}</span>
-        <span class="meta">${open ? `${chatPages} chat · ${np} Now Playing${pages && np && !pages.sound ? ' <span style="color:var(--amber)">(all graphic-only, so no music will be heard)</span>' : ''}` : 'Nothing is showing the overlays right now.'}</span>
+        <span class="meta">${open ? `${chatPages} chat · ${np} Now Playing · ${rp} Rundown · ${cp} Chapters${pages && np && !pages.sound ? ' <span style="color:var(--amber)">(all graphic-only, so no music will be heard)</span>' : ''}` : 'Nothing is showing the overlays right now.'}</span>
         <button class="btn sm ghost" id="ovRefresh" style="margin-left:auto">Refresh</button></div>
       <dl class="kv" style="margin-top:12px">
         <dt>Size</dt><dd>1920 × 1080 with a transparent background. Both overlays can share one browser source or have one each.</dd>
-        <dt>HTTPS</dt><dd>The keyer must trust the <b>303north CA</b> certificate, or the pages won't load.</dd>
+        <dt>HTTPS</dt><dd>The keyer must trust this server's certificate, or the pages won't load.</dd>
         <dt>After an update</dt><dd>If an overlay looks old or blank after a change here, <b>refresh the browser source</b> on the keyer — it caches the page.</dd>
-        <dt>Security</dt><dd>These URLs only let a page <i>watch</i>. Changing what's on screen needs a control-room sign-in, so the URLs are safe to leave in the keyer.</dd>
+        <dt>Security</dt><dd>These URLs need no key, so anyone who can reach this server can <i>watch</i> the overlays and download the songs. Changing what's on screen needs a control-room sign-in.</dd>
       </dl>
     </div>
 
@@ -1113,9 +1237,39 @@ views.overlays = async () => {
       </dl>
       <h3 class="h3">Options <span class="meta">— add to the end of the URL</span></h3>
       <table>${[
-        ['&amp;pos=bottom-center', 'Where it appears: <b>bottom-left</b> (default), bottom-center, bottom-right, top-left, top-right'],
-        ['&amp;hide=15', 'Take the message off screen by itself after 15 seconds (any number). Default: stays until you clear it or click another'],
-        ['&amp;scale=0.8', 'Make it smaller or larger: 0.8 = 80%, 1.25 = 125%'],
+        ['?pos=bottom-center', 'Where it appears: <b>bottom-left</b> (default), bottom-center, bottom-right, top-left, top-right'],
+        ['?hide=15', 'Take the message off screen by itself after 15 seconds (any number). Default: stays until you clear it or click another'],
+        ['?scale=0.8', 'Make it smaller or larger: 0.8 = 80%, 1.25 = 125%'],
+      ].map(r => optRow(...r)).join('')}</table>
+    </div>
+
+    <h2>Rundown overlay</h2>
+    <div class="card">
+      <p class="note" style="margin-top:0">The show's topics in order, with the live one highlighted. Write the list on the <a href="#/rundown">Rundown</a> page; move through it there or with <a href="#/api">API calls</a>.</p>
+      <dl class="kv">
+        <dt>URL</dt><dd>${urlRow(rundown)}</dd>
+        <dt>Position</dt><dd>Top-left, 45 px from the edges. The card is 720 px wide and shows up to 8 topics.</dd>
+      </dl>
+      <h3 class="h3">Options <span class="meta">— add to the end of the URL</span></h3>
+      <table>${[
+        ['?pos=top-right', 'Where it appears: <b>top-left</b> (default), top-center, top-right, bottom-left, bottom-center, bottom-right'],
+        ['?scale=0.8', 'Make it smaller or larger: 0.8 = 80%, 1.25 = 125%'],
+        ['?max=5', 'Most topics shown at once (default 8). A longer list scrolls to keep the live topic in view'],
+      ].map(r => optRow(...r)).join('')}</table>
+    </div>
+
+    <h2>Chapters overlay</h2>
+    <div class="card">
+      <p class="note" style="margin-top:0">A lower third with the current chapter's title, like Now Playing. It stays up until you hide it. Write the chapters on the <a href="#/chapters">Chapters</a> page; show, hide and change them there or with <a href="#/api">API calls</a>.</p>
+      <dl class="kv">
+        <dt>URL</dt><dd>${urlRow(chapters)}</dd>
+        <dt>Position</dt><dd>Bottom-left, 45 px from the edges, as wide as the title needs (up to 1500 px). Long titles end in “…”.</dd>
+      </dl>
+      <h3 class="h3">Options <span class="meta">— add to the end of the URL</span></h3>
+      <table>${[
+        ['?pos=bottom-right', 'Where it appears: <b>bottom-left</b> (default), bottom-center, bottom-right, top-left, top-center, top-right'],
+        ['?scale=0.8', 'Make it smaller or larger: 0.8 = 80%, 1.25 = 125%'],
+        ['?label=Chapter', 'A small label above the title (none by default)'],
       ].map(r => optRow(...r)).join('')}</table>
     </div>
 
@@ -1124,7 +1278,7 @@ views.overlays = async () => {
       <p class="note" style="margin-top:0">Plays the music from the <a href="#/music">Music</a> page and shows the song on screen while it plays. The graphic hides when the music is paused or stopped.</p>
       <dl class="kv">
         <dt>URL</dt><dd>${urlRow(music)}</dd>
-        <dt>Position</dt><dd>Bottom-left — the same corner as the chat overlay. If a song can be playing while a chat message is on screen, move one of them with <span class="mono">&amp;pos=</span>.</dd>
+        <dt>Position</dt><dd>Bottom-left — the same corner as the chat overlay. If a song can be playing while a chat message is on screen, move one of them with <span class="mono">?pos=</span>.</dd>
         <dt>Size</dt><dd>A fixed 875 × 196 card. Long song names shrink to fit on one line.</dd>
         <dt>Sound</dt><dd><b>This page plays the audio</b>, so turn on audio for its browser source in the keyer — or open the page on any computer whose sound goes to your mixer.
           If the browser blocks sound, the page shows a red “click here” note: click it once, or start the browser with <span class="mono">--autoplay-policy=no-user-gesture-required</span>.<br>
@@ -1132,16 +1286,15 @@ views.overlays = async () => {
       </dl>
       <h3 class="h3">Options <span class="meta">— add to the end of the URL</span></h3>
       <table>${[
-        ['&amp;pos=top-left', 'Where it appears: <b>bottom-left</b> (default), bottom-center, bottom-right, top-left, top-right'],
-        ['&amp;scale=0.8', 'Make it smaller or larger: 0.8 = 80%, 1.25 = 125%'],
-        ['&amp;audio=0', 'Graphic only, no sound — for a second copy of the page, or when another machine plays the audio'],
-        ['&amp;graphic=0', 'Sound only, nothing on screen — for a page that only feeds the mixer'],
+        ['?pos=top-left', 'Where it appears: <b>bottom-left</b> (default), bottom-center, bottom-right, top-left, top-right'],
+        ['?scale=0.8', 'Make it smaller or larger: 0.8 = 80%, 1.25 = 125%'],
+        ['?audio=0', 'Graphic only, no sound — for a second copy of the page, or when another machine plays the audio'],
+        ['?graphic=0', 'Sound only, nothing on screen — for a page that only feeds the mixer'],
       ].map(r => optRow(...r)).join('')}</table>
-      <p class="note">Options can be combined, e.g. <span class="mono">…?key=…&amp;pos=top-left&amp;scale=0.9</span>.</p>
+      <p class="note">Options can be combined, e.g. <span class="mono">…?pos=top-left&amp;scale=0.9</span> (the first option starts with <span class="mono">?</span>, the rest with <span class="mono">&amp;</span>).</p>
     </div>
   </div>`;
-  V().querySelectorAll('[data-copy]').forEach(b => b.onclick = async () => {
-    try { await navigator.clipboard.writeText(b.dataset.copy); b.textContent = 'Copied'; setTimeout(() => b.textContent = 'Copy', 1500); } catch { toast('Copy failed — select the URL and copy it by hand.'); } });
+  V().querySelectorAll('[data-copy]').forEach(b => b.onclick = () => copyText(b, b.dataset.copy, 'Copy failed — select the URL and copy it by hand.'));
   $('#ovTest').onclick = () => sendTestMessage();
   $('#ovClear').onclick = async () => { await clearScreen(); toast('Screen cleared.'); };
   $('#ovRefresh').onclick = () => views.overlays();
@@ -1188,6 +1341,7 @@ function rateText(sec) {
   return `<span style="${hrs < 6 ? 'color:var(--amber)' : ''}">~${num(perHr)} units/hr · ~${hrs < 10 ? hrs.toFixed(1) : Math.round(hrs)} hrs of chat/day</span>`;
 }
 const MAX_SHOWN = 400;
+const STREAM_SECONDS = 10.5;   // YouTube closes each chat stream connection after about this long
 // Appends only new messages, so a reader's scroll position never moves under them.
 function fillCol(id, list, kind) {
   const el = $('#c-' + id); if (!el) return;
@@ -1226,7 +1380,7 @@ function renderChatBoard() {
   fillCol('sup', c.supers, 'sup');
   $('#chatStatus').innerHTML = c.error ? `<span class="err">${esc(c.error)}</span>`
     : c.ended ? 'The livestream is over. Chat monitoring stopped automatically.'
-    : c.running ? `Polling · last update ${fmtTime(c.lastPoll)}. New viewers = people this browser hasn't seen chat on this channel before.`
+    : c.running ? `${c.mode === 'poll' ? 'Polling' : 'Live'} · last update ${fmtTime(c.lastPoll)}. New viewers = people this browser hasn't seen chat on this channel before.`
     : 'Stopped.';
 }
 
@@ -1234,8 +1388,10 @@ function renderChatBoard() {
 //  Pre-show check
 // =====================================================================
 views.preshow = async id => {
+  const here = pageGuard();
   loading('Pre-show check');
   const bcs = await getBroadcasts(true);
+  if (!here()) return;
   const cands = bcs.filter(b => isLive(b) || isUpcoming(b));
   if (!cands.length) {
     V().innerHTML = `<div class="page"><h1>Pre-show check</h1><p class="sub">Checks the next broadcast before you go live.</p>
@@ -1275,6 +1431,7 @@ views.preshow = async id => {
   add('info', `Latency: ${cd.latencyPreference || '—'} · DVR ${cd.enableDvr ? 'on' : 'off'}`, '');
   if (b.status?.selfDeclaredMadeForKids) add('info', 'Marked as made for kids', 'Chat and some features are disabled for made-for-kids content.');
 
+  if (!here()) return;
   const icon = { ok: '✓', warn: '!', bad: '✗', info: '·' };
   const worst = checks.some(c => c.lvl === 'bad') ? 'bad' : checks.some(c => c.lvl === 'warn') ? 'warn' : 'ok';
   V().innerHTML = `<div class="page">
@@ -1299,13 +1456,15 @@ views.preshow = async id => {
 // =====================================================================
 // `fresh` = id of a key just created: its card is highlighted and its key shown.
 views.streams = async (_, fresh) => {
+  const here = pageGuard();
   loading('Streams & keys');
   const [r, bcs] = await Promise.all([
     api('liveStreams', { part: 'snippet,cdn,status,contentDetails', mine: 'true', maxResults: 50 }),
     getBroadcasts(true).catch(() => []),
   ]);
+  if (!here()) return;
   const items = r.items || [];
-  const usedBy = id => bcs.filter(b => b.contentDetails?.boundStreamId === id && b.status?.lifeCycleStatus !== 'complete');
+  const usedBy = id => boundTo(bcs, id);
   V().innerHTML = `<div class="page">
     <div class="bar" style="justify-content:space-between"><h1>Streams &amp; keys</h1>
       <button class="btn primary" onclick="createStreamKey()">New stream key</button></div>
@@ -1333,8 +1492,7 @@ views.streams = async (_, fresh) => {
   </div>`;
   V().querySelectorAll('.reveal').forEach(b => b.onclick = () => { const k = b.parentElement.querySelector('.key');
     const shown = b.textContent === 'Hide'; k.textContent = shown ? '•••• ' + k.dataset.k.slice(-4) : k.dataset.k; b.textContent = shown ? 'Show' : 'Hide'; });
-  V().querySelectorAll('.copy').forEach(b => b.onclick = async () => { const k = b.parentElement.querySelector('.key').dataset.k;
-    try { await navigator.clipboard.writeText(k); b.textContent = 'Copied'; setTimeout(() => b.textContent = 'Copy', 1500); } catch { toast('Copy failed — use Show and copy by hand.'); } });
+  V().querySelectorAll('.copy').forEach(b => b.onclick = () => copyText(b, b.parentElement.querySelector('.key').dataset.k, 'Copy failed — use Show and copy by hand.'));
   if (fresh) document.querySelector('.card[style*="green"]')?.scrollIntoView({ block: 'center' });
 };
 
@@ -1346,10 +1504,7 @@ const STREAM_FORMATS = [
   ['2160p|30fps', '2160p (4K) · 30 fps'], ['2160p|60fps', '2160p (4K) · 60 fps'],
 ];
 function streamFormModal() {
-  return new Promise(resolve => {
-    const o = document.createElement('div');
-    o.className = 'modal';
-    o.innerHTML = `<form class="dlg" role="dialog" aria-modal="true">
+  return openModal(`<form class="dlg" role="dialog" aria-modal="true">
       <h3>New stream key</h3>
       <p>Creates a reusable key you can put in your encoder and bind to any broadcast.</p>
       <label class="meta" for="sk-t">Name</label><input id="sk-t" maxlength="128" placeholder="e.g. Studio A TriCaster" required>
@@ -1361,26 +1516,21 @@ function streamFormModal() {
         <option value="rtmp">RTMP / RTMPS — most encoders (OBS, vMix, TriCaster)</option>
         <option value="hls">HLS</option><option value="dash">DASH</option></select>
       <div class="bar" style="justify-content:flex-end"><button type="button" class="btn" data-a="no">Cancel</button>
-        <button type="submit" class="btn primary" disabled>Create key</button></div></form>`;
-    const done = v => { o.remove(); document.removeEventListener('keydown', key); resolve(v); };
-    const key = e => { if (e.key === 'Escape') done(null); };
-    document.addEventListener('keydown', key);
+        <button type="submit" class="btn primary" disabled>Create key</button></div></form>`, null, (o, done) => {
     const f = o.querySelector('form'), t = o.querySelector('#sk-t'), go = o.querySelector('[type=submit]');
     t.oninput = () => go.disabled = !t.value.trim();
-    o.onclick = e => { if (e.target === o || e.target.dataset.a === 'no') done(null); };
     f.onsubmit = e => { e.preventDefault(); if (!t.value.trim()) return;
       const [resolution, frameRate] = o.querySelector('#sk-f').value.split('|');
       done({ title: t.value.trim(), description: o.querySelector('#sk-d').value.trim(), resolution, frameRate, ingestionType: o.querySelector('#sk-p').value }); };
-    document.body.appendChild(o); t.focus();
+    t.focus();
   });
 }
 
 async function createStreamKey() {
   const v = await streamFormModal();
   if (!v) return;
-  if (!signedIn()) return;
   try {
-    const s = await api('liveStreams', { part: 'snippet,cdn,contentDetails,status' }, 50, 'POST', {
+    const s = await api('liveStreams', { part: 'snippet,cdn,contentDetails,status' }, 1, 'POST', {
       snippet: { title: v.title, description: v.description },
       cdn: { ingestionType: v.ingestionType, resolution: v.resolution, frameRate: v.frameRate },
       contentDetails: { isReusable: true },
@@ -1398,7 +1548,7 @@ async function deleteStreamKey(id) {
     const s = (await api('liveStreams', { part: 'snippet,status', id })).items?.[0];
     if (!s) { toast('Stream key not found — it may already be deleted.'); return; }
     const bcs = await getBroadcasts(true).catch(() => []);
-    const bound = bcs.filter(b => b.contentDetails?.boundStreamId === id && b.status?.lifeCycleStatus !== 'complete');
+    const bound = boundTo(bcs, id);
     const liveB = bound.find(isLive);
     if (liveB) { toast(`"${s.snippet.title}" is feeding the live broadcast "${liveB.snippet.title}". End that broadcast before deleting this key.`); return; }
     if (s.status?.streamStatus === 'active') { toast(`An encoder is sending to "${s.snippet.title}" right now. Stop the encoder before deleting this key.`); return; }
@@ -1411,8 +1561,7 @@ async function deleteStreamKey(id) {
       typeToConfirm: 'DELETE',
     });
     if (!ok) return;
-    if (!signedIn()) return;
-    await api('liveStreams', { id }, 50, 'DELETE');
+    await api('liveStreams', { id }, 1, 'DELETE');
     toast(`Deleted stream key "${s.snippet.title}".`);
     await views.streams();
   } catch (e) {
@@ -1426,47 +1575,58 @@ async function deleteStreamKey(id) {
 // =====================================================================
 const lib = { items: [], next: null, filter: '' };
 views.library = async (_, more) => {
+  const here = pageGuard();
   if (!more) { loading('Library'); lib.items = []; lib.next = null; }
   const ch = await getChannel();
   const pl = await api('playlistItems', { part: 'contentDetails', playlistId: ch.contentDetails.relatedPlaylists.uploads, maxResults: 50, pageToken: more ? lib.next : null });
+  if (!here()) return;
   lib.next = pl.nextPageToken;
   const ids = (pl.items || []).map(i => i.contentDetails.videoId);
   if (ids.length) {
     const v = await api('videos', { part: 'snippet,contentDetails,statistics,status,liveStreamingDetails', id: ids.join(',') });
+    if (!here()) return;
     lib.items.push(...(v.items || []));
   }
   renderLibrary();
 };
+const libRows = () => { const f = lib.filter.toLowerCase(); return lib.items.filter(v => !f || v.snippet.title.toLowerCase().includes(f)); };
 function renderLibrary() {
-  const f = lib.filter.toLowerCase();
-  const rows = lib.items.filter(v => !f || v.snippet.title.toLowerCase().includes(f));
   V().innerHTML = `<div class="page" style="max-width:1000px">
     <h1>Library</h1><p class="sub">Your uploads and past streams, newest first.</p>
     <div class="card bar"><input id="lf" placeholder="Filter by title" value="${esc(lib.filter)}" style="flex:1;min-width:180px">
-      <span class="meta">${rows.length} of ${lib.items.length}${lib.next ? '+' : ''} videos</span></div>
+      <span class="meta" id="lc"></span></div>
     <div class="card" style="padding:4px 8px;overflow:auto"><table>
       <thead><tr><th></th><th>Title</th><th>Published</th><th class="n">Length</th><th class="n">Views</th><th class="n">Likes</th><th class="n">Comments</th><th>Privacy</th></tr></thead>
-      <tbody>${rows.map(v => `<tr>
-        <td style="width:96px"><a href="https://www.youtube.com/watch?v=${esc(v.id)}" target="_blank" rel="noopener"><img src="${esc(v.snippet.thumbnails?.default?.url)}" alt="" style="width:88px;border-radius:4px;display:block"></a></td>
+      <tbody id="lrows"></tbody></table><div class="empty" id="lnone" hidden>No videos.</div></div>
+    ${lib.next ? '<button class="btn" id="more">Load 50 more</button>' : ''}</div>`;
+  $('#lf').oninput = e => { lib.filter = e.target.value; drawRows(); };
+  drawRows();
+  const m = $('#more'); if (m) m.onclick = () => { m.disabled = true; m.textContent = 'Loading…'; views.library(null, true).catch(showError); };
+}
+
+function drawRows() {
+  const rows = libRows();
+  $('#lc').textContent = `${rows.length} of ${lib.items.length}${lib.next ? '+' : ''} videos`;
+  $('#lnone').hidden = !!rows.length;
+  $('#lrows').innerHTML = rows.map(v => `<tr>
+        <td style="width:96px"><a href="https://www.youtube.com/watch?v=${esc(v.id)}" target="_blank" rel="noopener"><img src="${esc(v.snippet.thumbnails?.default?.url)}" alt="" loading="lazy" style="width:88px;border-radius:4px;display:block"></a></td>
         <td><a href="https://www.youtube.com/watch?v=${esc(v.id)}" target="_blank" rel="noopener" style="color:inherit;font-weight:600">${esc(v.snippet.title)}</a>
           ${v.liveStreamingDetails ? ' <span class="pill">Stream</span>' : ''}</td>
         <td class="meta" style="white-space:nowrap">${fmtDate(v.snippet.publishedAt)}</td>
         <td class="n">${isoDur(v.contentDetails?.duration)}</td>
         <td class="n">${num(v.statistics?.viewCount)}</td><td class="n">${num(v.statistics?.likeCount)}</td><td class="n">${num(v.statistics?.commentCount)}</td>
-        <td><span class="pill ${v.status?.privacyStatus === 'public' ? '' : 'warn'}">${esc(v.status?.privacyStatus)}</span></td></tr>`).join('')}</tbody></table>
-      ${!rows.length ? '<div class="empty">No videos.</div>' : ''}</div>
-    ${lib.next ? '<button class="btn" id="more">Load 50 more</button>' : ''}</div>`;
-  const lf = $('#lf'); lf.oninput = () => { lib.filter = lf.value; const pos = lf.selectionStart; renderLibrary(); const n = $('#lf'); n.focus(); n.setSelectionRange(pos, pos); };
-  const m = $('#more'); if (m) m.onclick = () => { m.disabled = true; m.textContent = 'Loading…'; views.library(null, true).catch(showError); };
+        <td><span class="pill ${v.status?.privacyStatus === 'public' ? '' : 'warn'}">${esc(v.status?.privacyStatus)}</span></td></tr>`).join('');
 }
 
 // =====================================================================
 //  Comments
 // =====================================================================
 views.comments = async () => {
+  const here = pageGuard();
   loading('Comments');
   const ch = await getChannel();
   const r = await api('commentThreads', { part: 'snippet,replies', allThreadsRelatedToChannelId: ch.id, maxResults: 50, order: 'time' });
+  if (!here()) return;
   V().innerHTML = `<div class="page">
     <h1>Comments</h1><p class="sub">The latest comments across all your videos.</p>
     ${(r.items || []).map(t => { const c = t.snippet.topLevelComment.snippet;
@@ -1485,6 +1645,7 @@ views.comments = async () => {
 // =====================================================================
 let anDays = 28;
 views.analytics = async () => {
+  const here = pageGuard();
   loading('Analytics');
   const q = (extra) => api(ANALYTICS, { ids: 'channel==MINE', startDate: isoDaysAgo(anDays), endDate: isoDaysAgo(1), ...extra }, 0);
   const rows = r => (r.rows || []).map(row => Object.fromEntries(r.columnHeaders.map((c, i) => [c.name, row[i]])));
@@ -1497,6 +1658,7 @@ views.analytics = async () => {
   const d = rows(daily), t = rows(top), tr = rows(traffic), g = rows(geo);
   const titles = {};
   if (t.length) { const v = await api('videos', { part: 'snippet', id: t.map(x => x.video).join(',') }); (v.items || []).forEach(x => titles[x.id] = x.snippet.title); }
+  if (!here()) return;
   const sum = k => d.reduce((a, x) => a + (x[k] || 0), 0);
   const maxV = Math.max(1, ...d.map(x => x.views));
   const bars = (list, label, key = 'views') => { const mx = Math.max(1, ...list.map(x => x[key])); return `<table><tbody>${list.map(x =>
@@ -1525,9 +1687,6 @@ views.analytics = async () => {
 };
 
 // =====================================================================
-//  Settings
-// =====================================================================
-// =====================================================================
 //  Music — upload songs and play them out through the Now Playing overlay.
 //  The server holds the player; every overlay page plays the audio and shows the graphic.
 // =====================================================================
@@ -1542,9 +1701,7 @@ const artTag = (t, cls = 'art') => t?.art ? `<img class="${cls}" src="${esc(artU
 
 async function muCall(path, method = 'GET', payload) {
   if (!S.me) throw new AuthError('Sign in first.');
-  const res = await fetch('/overlay/api/music' + path, { method, credentials: 'same-origin',
-    headers: payload !== undefined ? { 'Content-Type': 'application/json' } : {}, body: payload !== undefined ? JSON.stringify(payload) : undefined });
-  const body = await res.json().catch(() => ({}));
+  const { res, body } = await request('/overlay/api/music' + path, method, payload);
   if (res.status === 403) throw new Error('The server didn\'t accept your sign-in. Reload the page and sign in again.');
   if (!res.ok) throw new Error(body.error || 'Music server error ' + res.status);
   if (body.serverNow) MU.offset = body.serverNow - Date.now();
@@ -1658,7 +1815,11 @@ function drawUploads() {
 
 function drawPlayer() {
   const box = $('#np'); if (!box || !MU.player) return;
-  const p = MU.player, t = muTrack(p.trackId);
+  const p = MU.player, t = muTrack(p.trackId), sound = soundStatus();
+  document.querySelectorAll('.trk').forEach(r => r.classList.toggle('cur', r.dataset.id === p.trackId));
+  const shown = JSON.stringify([p.trackId, p.playing, p.position > 0, p.volume, p.mode, p.graphic, p.introSecs, t?.title, t?.artist, t?.art, t?.duration, sound]);
+  if (box.dataset.shown === shown || box.querySelector('#mVol:active')) { tickPlayer(); return; }
+  box.dataset.shown = shown;
   box.innerHTML = `<div class="np">${artTag(t)}
     <div style="min-width:0">
       <div class="meta">${t ? (p.playing ? '<span class="pill live">On air</span> Now playing' : p.position > 0 ? '<span class="pill warn">Paused</span>' : '<span class="pill">Stopped</span>') : 'Nothing selected'}</div>
@@ -1682,7 +1843,7 @@ function drawPlayer() {
         .map(([v, l]) => `<option value="${v}" ${p.graphic === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       <label class="meta" id="mIntroL" ${p.graphic === 'intro' ? '' : 'hidden'}>for <select id="mIntro">${[5, 10, 15, 20, 30, 60].map(s => `<option value="${s}" ${p.introSecs === s ? 'selected' : ''}>${s} seconds</option>`).join('')}</select></label>
     </div>
-    ${soundStatus() ? `<div class="note" style="margin-top:10px">${soundStatus()}</div>` : ''}`;
+    ${sound ? `<div class="note" style="margin-top:10px">${sound}</div>` : ''}`;
   $('#mPrev').onclick = () => control('prev');
   $('#mNext').onclick = () => control('next');
   $('#mStop').onclick = () => control('stop');
@@ -1696,13 +1857,12 @@ function drawPlayer() {
   $('#seek').onclick = e => { if (!t?.duration) return; const r = e.currentTarget.getBoundingClientRect();
     control('seek', { position: (e.clientX - r.left) / r.width * t.duration }); };
   tickPlayer();
-  document.querySelectorAll('.trk').forEach(r => r.classList.toggle('cur', r.dataset.id === p.trackId));
 }
 // Where the music is heard from: the server lets only one Now Playing page play the sound.
 function soundStatus() {
   const g = MU.pages; if (!g) return '';
   if (!g.total) return '<span style="color:var(--amber)">🔇 No Now Playing page is open, so nothing will be heard. Add the Now Playing URL to your keyer.</span>';
-  if (!g.sound) return `<span style="color:var(--amber)">🔇 ${g.total} Now Playing page${g.total === 1 ? ' is' : 's are'} open, but all are set to graphic only (<span class="mono">&amp;audio=0</span>), so nothing will be heard.</span>`;
+  if (!g.sound) return `<span style="color:var(--amber)">🔇 ${g.total} Now Playing page${g.total === 1 ? ' is' : 's are'} open, but all are set to graphic only (<span class="mono">audio=0</span>), so nothing will be heard.</span>`;
   return '';   // all good: say nothing (only warn when nothing would be heard)
 }
 function tickPlayer() {
@@ -1746,38 +1906,33 @@ function drawLibrary() {
   };
 }
 function editSong(t) {
-  const m = document.createElement('div'); m.className = 'modal';
-  m.innerHTML = `<div class="dlg"><h3>Edit song</h3>
+  openModal(`<div class="dlg" role="dialog" aria-modal="true"><h3>Edit song</h3>
     <div style="display:flex;gap:14px;align-items:center;margin-bottom:12px"><div class="trk" style="display:contents">${artTag(t)}</div>
       <div class="bar"><button class="btn sm" id="eArt">Change image…</button>${t.art ? '<button class="btn sm danger" id="eNoArt">Remove image</button>' : ''}</div></div>
     <input type="file" id="eFile" accept="image/jpeg,image/png,image/webp,image/gif" hidden>
     <label class="meta">Title</label><input id="eT" value="${esc(t.title)}">
     <label class="meta">Artist</label><input id="eA" value="${esc(t.artist || '')}">
     <label class="meta">Album</label><input id="eL" value="${esc(t.album || '')}">
-    <div class="bar" style="justify-content:flex-end"><button class="btn ghost" id="eX">Cancel</button><button class="btn primary" id="eOk">Save</button></div></div>`;
-  document.body.append(m);
-  const close = () => m.remove();
-  const refresh = async () => { await muCall('/library'); drawLibrary(); drawPlayer(); };
-  m.onclick = e => { if (e.target === m) close(); };
-  $('#eX', m).onclick = close;
-  $('#eArt', m).onclick = () => $('#eFile', m).click();
-  $('#eFile', m).onchange = async e => {
-    const f = e.target.files[0]; if (!f) return;
-    try { await xhrUpload(`/overlay/api/music/track/${t.id}/art`, 'PUT', f, f.type); await refresh(); close(); toast('Image updated.'); } catch (err) { toast(err.message); }
-  };
-  const na = $('#eNoArt', m); if (na) na.onclick = async () => { try { await muCall(`/track/${t.id}/art`, 'DELETE'); await refresh(); close(); } catch (err) { toast(err.message); } };
-  $('#eOk', m).onclick = async () => {
-    try { await muCall('/track/' + t.id, 'POST', { title: $('#eT', m).value, artist: $('#eA', m).value, album: $('#eL', m).value }); await refresh(); close(); }
-    catch (err) { toast(err.message); }
-  };
-  $('#eT', m).focus();
+    <div class="bar" style="justify-content:flex-end"><button class="btn ghost" data-a="no">Cancel</button><button class="btn primary" id="eOk">Save</button></div></div>`, null, (m, done) => {
+    const refresh = async () => { await muCall('/library'); drawLibrary(); drawPlayer(); };
+    // run a change, then redraw and close; say so if it fails
+    const save = async (change, message) => { try { await change(); await refresh(); done(); if (message) toast(message); } catch (err) { toast(err.message); } };
+    $('#eArt', m).onclick = () => $('#eFile', m).click();
+    $('#eFile', m).onchange = e => { const f = e.target.files[0]; if (f) save(() => xhrUpload(`/overlay/api/music/track/${t.id}/art`, 'PUT', f, f.type), 'Image updated.'); };
+    const na = $('#eNoArt', m); if (na) na.onclick = () => save(() => muCall(`/track/${t.id}/art`, 'DELETE'));
+    $('#eOk', m).onclick = () => save(() => muCall('/track/' + t.id, 'POST', { title: $('#eT', m).value, artist: $('#eA', m).value, album: $('#eL', m).value }));
+    $('#eT', m).focus();
+  });
 }
 
 views.music = async () => {
+  const here = pageGuard();
   loading('Music');
   await muCall('/library');
-  muListen();
+  if (!here()) return;
   try { await overlayInfo(); } catch {}
+  if (!here()) return;
+  muListen();
   V().innerHTML = `<div class="page" style="max-width:980px">
     <div class="bar" style="justify-content:space-between"><h1>Music</h1><span class="meta" id="ovStatus"></span></div>
     <p class="sub">Songs play through the <b>Now Playing</b> overlay page, which plays the audio and shows the song on screen.</p>
@@ -1801,8 +1956,306 @@ views.music = async () => {
   MU.tick = setInterval(tickPlayer, 500);   // stopped by muStopListening() when leaving the page
 };
 
+// =====================================================================
+//  Rundown and Chapters: two editable lists run from the control room or the API.
+//  The rundown overlay shows the whole list; the chapters overlay is a lower third with the current title.
+// =====================================================================
+const LIST_PAGES = {
+  rundown: {
+    path: '/rundown', title: 'Rundown', noun: 'topic', overlay: '/overlay/rundown/',
+    sub: 'The show\'s topics, in order. The <b>Rundown</b> overlay shows them with the live one highlighted. Change the order or move to the next topic here, or with API calls from a Stream Deck, switcher or script.',
+    state: v => !v.topics.length ? '<span class="pill">No topics</span>' : v.finished ? '<span class="pill ok">Finished</span>'
+      : v.current ? `<span class="pill live">Live: ${v.current} of ${v.topics.length}</span>` : '<span class="pill warn">Not started</span>',
+    onScreenLabel: v => v.visible ? 'Hide on screen' : 'Show on screen',
+    rowAction: { action: 'goto', label: '▶ Live', title: 'Make this the live topic' },
+    prevOff: v => v.current === 0 && !v.finished, nextOff: v => !v.topics.length || v.finished,
+    api: (curl, call) => [
+      [curl('/next'), 'Move to the next topic. After the last one the show is finished; the topics all show as done'],
+      [curl('/prev'), 'Back one topic'],
+      [curl('/goto', ` -d '{"topic": 3}'`), 'Make topic 3 live (<span class="mono">"topic": 0</span> goes back to the start)'],
+      [curl('/move', ` -d '{"topic": 4, "to": 2}'`), 'Move topic 4 to place 2. The live topic stays live'],
+      [curl('/add', ` -d '{"text": "Weather", "at": 2}'`), 'Add a topic (at the end if <span class="mono">at</span> is left out)'],
+      [curl('/remove', ` -d '{"topic": 2}'`), 'Remove topic 2'],
+      [curl('/hide') + '   (or /show)', 'Take the rundown off screen, or put it back'],
+      [curl('/reset') + '   (or /clear)', 'Nothing live yet, or remove every topic'],
+      [call('PUT', `-d '{"title": "Tonight", "topics": ["Top story", "Weather", "Sports"]}'`), 'Replace the whole list, and optionally the title. The live topic stays live if it is still in the list'],
+      [call('GET', ''), 'Read the rundown: title, topics with their numbers, ids and status (done, current, upcoming), and which is live'],
+    ],
+  },
+  chapters: {
+    path: '/chapters', title: 'Chapters', noun: 'chapter', overlay: '/overlay/chapters/', times: true,
+    sub: 'Lower-third titles for the parts of the show. Pick a chapter to put its title on screen; it stays up until you hide it. Change chapters here, or with API calls from a Stream Deck, switcher or script.',
+    state: v => v.visible && v.current ? `<span class="pill live">On screen: ${esc(v.topics[v.current - 1].text)}</span>` : v.current ? '<span class="pill warn">Hidden</span>' : '<span class="pill">Nothing chosen</span>',
+    onScreenLabel: v => v.visible ? 'Hide lower third' : 'Show lower third',
+    rowAction: { action: 'show', label: '▶ Show', title: 'Put this chapter\'s title on screen' },
+    prevOff: v => v.current <= 1, nextOff: v => !v.topics.length || v.current === v.topics.length, noReset: true,
+    api: (curl, call, get) => [
+      [curl('/show', ` -d '{"topic": 3}'`), 'Put chapter 3\'s title on screen. Without a topic it shows the current chapter (the first, if none is chosen)'],
+      [curl('/hide'), 'Take the lower third off screen'],
+      [curl('/next'), 'Choose the next chapter. If the lower third is up its title changes; if not, nothing appears. Add <span class="mono">?show=true</span> to bring it up too'],
+      [curl('/prev'), 'Back one chapter (also takes <span class="mono">?show=true</span>)'],
+      [curl('/goto', ` -d '{"topic": 3, "show": true}'`), 'Choose chapter 3, and with <span class="mono">show</span> put it on screen'],
+      [curl('/move', ` -d '{"topic": 4, "to": 2}'`), 'Move chapter 4 to place 2. The chosen chapter stays chosen'],
+      [curl('/add', ` -d '{"text": "Weather", "at": 2}'`), 'Add a chapter (at the end if <span class="mono">at</span> is left out)'],
+      [curl('/remove', ` -d '{"topic": 2}'`), 'Remove chapter 2'],
+      [curl('/clear'), 'Remove every chapter'],
+      [call('PUT', `-d '{"topics": ["Intro", "Weather", "Sports"], "current": 1, "visible": true}'`), 'Replace the whole list, optionally choosing a chapter and showing it'],
+      [call('GET', ''), 'Read the chapters: topics with their numbers and ids, which is chosen (<span class="mono">current</span>) and whether the lower third is up (<span class="mono">visible</span>)'],
+      [get('/times'), 'Read the stream times: when each chapter first went on screen, and the lines for the YouTube description'],
+      [curl('/times/set', ` -d '{"topic": 3, "time": "12:34"}'`), 'Set a chapter\'s time by hand'],
+      [curl('/times/forget', ` -d '{"topic": 3}'`), 'Forget a chapter\'s time; it is noted again next time it goes on screen'],
+      [curl('/times/shift', ` -d '{"seconds": -5}'`), 'Move every time earlier (negative) or later'],
+      [curl('/times/clear'), 'Forget every time'],
+      [curl('/times/clock', ` -d '{"now": "12:30"}'`), 'Start the clock by hand, for a stream YouTube doesn\'t know about (<span class="mono">{}</span> = the stream starts now)'],
+      [curl('/times/auto'), 'Go back to using YouTube\'s start time'],
+      [curl('/times', ` -d '{"intro": "Welcome", "adjust": -5}'`), 'Settings: the text of the 0:00 line, and seconds added to each new time'],
+    ],
+  },
+};
+// The API reference for a list overlay (rundown or chapters), shown on the API page.
+function listApiHtml(key, host) {
+  const cfg = LIST_PAGES[key], api = host + '/overlay/api' + cfg.path;
+  const curl = (path, extra = '') => `curl -sk -X POST -H "X-Control-Key: $KEY"${extra} ${api}${path}`;
+  const call = (method, body) => `curl -sk${method === 'GET' ? '' : ' -X ' + method} -H "X-Control-Key: $KEY" ${body} ${api}`.replace(/  +/g, ' ');
+  const get = path => `curl -sk -H "X-Control-Key: $KEY" ${api}${path}`;
+  return `<h2>${cfg.title}</h2>
+    <div class="card">
+    <p class="note" style="margin-top:0">A ${cfg.noun} is named by number (1 is the first) or by id. Edit it by hand on the <a href="#/${key}">${cfg.title}</a> page; the overlay is on the <a href="#/overlays">Overlays</a> page.</p>
+    <table>${cfg.api(curl, call, get).map(([c, what]) => `<tr><td class="path" style="white-space:normal;word-break:break-all">${esc(c)}</td><td class="val">${what}</td></tr>`).join('')}</table></div>`;
+}
+views.api = async () => {
+  const host = `https://${location.host}`;
+  V().innerHTML = `<div class="page" style="max-width:900px">
+    <h1>API</h1>
+    <p class="sub">Anything that can send a web request (a Stream Deck, a switcher, a script) can run the overlays.</p>
+    <div class="card">
+      <dl class="kv">
+        <dt>Key</dt><dd>Send the <b>control key</b> (<span class="mono">CONTROL_KEY</span> in <span class="mono">/etc/overlay-relay.env</span> on the server) in an <span class="mono">X-Control-Key</span> header. In the examples below, <span class="mono">$KEY</span> is that key.</dd>
+        <dt>Details</dt><dd>Send them as JSON, or as <span class="mono">?name=value</span> on the address.</dd>
+        <dt>Address</dt><dd><span class="mono">${esc(host)}/overlay/api</span></dd>
+      </dl>
+    </div>
+    ${overlayApiHtml(host)}
+    ${musicApiHtml(host)}
+    ${listApiHtml('rundown', host)}
+    ${listApiHtml('chapters', host)}
+  </div>`;
+};
+const apiRows = rows => `<table>${rows.map(([c, what]) => `<tr><td class="path" style="white-space:normal;word-break:break-all">${esc(c)}</td><td class="val">${what}</td></tr>`).join('')}</table>`;
+const mono = t => `<span class="mono">${t}</span>`;
+// The chat overlay and the calls every overlay shares.
+function overlayApiHtml(host) {
+  const api = host + '/overlay/api', k = '-H "X-Control-Key: $KEY"';
+  return `<h2>Overlays in general</h2>
+    <div class="card">
+    <p class="note" style="margin-top:0">These work on every overlay. Showing a chat message is what the chat board does when you click a message. The overlay pages themselves are on the <a href="#/overlays">Overlays</a> page.</p>
+    ${apiRows([
+      [`curl -sk -X POST ${k} -d '{"author": "Sam", "text": "Hello!"}' ${api}/show`, `Put a chat message on screen, replacing the one showing. It takes ${mono('author')}, ${mono('text')} (up to 600 characters), ${mono('avatar')} (an https address), ${mono('amount')} for a Super Chat, ${mono('tag')}, and ${mono('member')} or ${mono('moderator')} (true or false)`],
+      [`curl -sk -X POST ${k} ${api}/clear`, 'Take the chat message off screen'],
+      [`curl -sk ${k} ${api}/info`, `How many overlay pages are connected (${mono('viewers')}, and ${mono('roles')}: chat, music, rundown, chapters) and the message on screen now`],
+      [`curl -sk ${api}/health`, 'Answers <span class="mono">{"ok":true}</span> if the server is running. Needs no key'],
+      [`curl -sk -N ${api}/events`, `The live feed the overlay pages listen to (Server-Sent Events). Needs no key. Add ${mono('?role=music')}, ${mono('rundown')} or ${mono('chapters')} to get that overlay's feed`],
+    ])}
+    <p class="note">Without the key, a script gets “Sign in to the control room first” (403) from every call above except health, events, and the music audio and artwork the overlay pages fetch.</p>
+    </div>`;
+}
+// The Now Playing overlay's music library and player.
+function musicApiHtml(host) {
+  const api = host + '/overlay/api/music', k = '-H "X-Control-Key: $KEY"';
+  const post = body => `curl -sk -X POST ${k} -d '${body}' ${api}/control`;
+  return `<h2>Music</h2>
+    <div class="card">
+    <p class="note" style="margin-top:0">The Now Playing overlay plays whatever the player is set to. Songs are named by id (read the library to see them). Each player call answers with the player's new state. Edit the library by hand on the <a href="#/music">Music</a> page.</p>
+    <h3 class="h3">Player</h3>
+    ${apiRows([
+      [post('{"action": "play"}'), `Play. With ${mono('"id": "…"')} it plays that song; without, it carries on with the current one (or the first song). ${mono('"position": 30')} starts 30 seconds in`],
+      [post('{"action": "pause"}'), 'Pause'],
+      [post('{"action": "resume"}'), 'Carry on after a pause'],
+      [post('{"action": "stop"}'), 'Stop, and go back to the start of the song'],
+      [post('{"action": "next"}') + '   (or "prev")', 'Next song, wrapping to the first. “prev” goes back to the start of the song if it has played for more than 3 seconds, and to the one before otherwise'],
+      [post('{"action": "seek", "position": 90}'), 'Jump to 90 seconds into the song'],
+      [post('{"action": "settings", "volume": 0.8}'), `Volume, from 0 to 1. ${mono('settings')} also takes the following, alone or together`],
+      [post('{"action": "settings", "mode": "next"}'), `What happens when a song ends: ${mono('stop')}, ${mono('next')} (play on through the list, then stop), ${mono('loop')} (play on, back to the first after the last), or ${mono('repeat')} (the same song again)`],
+      [post('{"action": "settings", "graphic": "intro", "introSecs": 10}'), `When the song graphic is on screen: ${mono('always')} while it plays, ${mono('intro')} for ${mono('introSecs')} seconds (3 to 600) at the start, or ${mono('off')}`],
+    ])}
+    <h3 class="h3">Library</h3>
+    ${apiRows([
+      [`curl -sk ${k} ${api}/library`, `The songs (id, title, artist, album, duration, size, artwork), the player's state, and which overlay pages are connected`],
+      [`curl -sk -X POST ${k} -H "Content-Type: audio/mpeg" --data-binary @song.mp3 "${api}/upload?title=Song&artist=Band"`, `Add a song. Send the file as the body with its type (${mono('audio/mpeg')}, ${mono('audio/mp4')}, ${mono('audio/wav')}, ${mono('audio/ogg')}, ${mono('audio/opus')} or ${mono('audio/flac')}); ${mono('title')}, ${mono('artist')}, ${mono('album')} and ${mono('duration')} (seconds) go on the address. Up to 200 MB, within the library's size limit. The answer holds the new song's id`],
+      [`curl -sk -X POST ${k} -d '{"title": "New title", "artist": "Band"}' ${api}/track/ID`, 'Change a song\'s title, artist, album or duration'],
+      [`curl -sk -X PUT ${k} -H "Content-Type: image/jpeg" --data-binary @cover.jpg ${api}/track/ID/art`, `Set a song's artwork (${mono('image/jpeg')}, ${mono('png')}, ${mono('webp')} or ${mono('gif')}, up to 5 MB)`],
+      [`curl -sk -X DELETE ${k} ${api}/track/ID/art`, 'Remove a song\'s artwork'],
+      [`curl -sk -X DELETE ${k} ${api}/track/ID`, 'Delete a song (and stop the player if it was playing it)'],
+      [`curl -sk -X POST ${k} -d '["ID1", "ID2", "ID3"]' ${api}/order`, 'Put the songs in this order. Any left out go to the end'],
+      [`curl -sk ${api}/audio/ID`, `A song's audio file, and ${mono('/art/ID')} for its artwork. These need no key: the overlay page fetches them`],
+    ])}
+    </div>`;
+}
+const LP = { rundown: { v: null, pending: false }, chapters: { v: null, pending: false }, times: { v: null, pending: false } };
+let lpOpen = null, lpEs = null;   // the list page being shown; the live feed from the server
+function rdStop() { lpEs?.close(); lpEs = null; }
+function rdListen() {
+  if (lpEs) return;
+  lpEs = new EventSource('/overlay/api/events?role=control');
+  for (const key of Object.keys(LIST_PAGES)) lpEs.addEventListener(key, e => {
+    LP[key].v = JSON.parse(e.data);
+    if (key !== lpOpen) return;
+    // don't redraw under someone who is typing; it redraws when they leave the box
+    if (document.activeElement?.classList.contains('rdt')) { LP[key].pending = true; return; }
+    drawList(key);
+  });
+  lpEs.addEventListener('chapterTimes', e => {
+    const old = LP.times.v?.note, v = LP.times.v = JSON.parse(e.data);
+    if (lpOpen !== 'chapters') return;
+    if (v.note && v.note !== old) toast(v.note);
+    if (document.activeElement?.closest('#tmCard') && document.activeElement.tagName === 'INPUT') { LP.times.pending = true; return; }
+    drawTimes(); drawList('chapters');
+  });
+  lpEs.onerror = () => { if (lpEs?.readyState === EventSource.CLOSED) { lpEs = null; setTimeout(() => S.me && lpOpen && rdListen(), 5000); } };
+}
+// one action on a list; the server answers with the new state and sends it to the overlay too
+async function rd(key, action, payload) {
+  try { LP[key].v = await ovCall(LIST_PAGES[key].path + (action ? '/' + action : ''), action ? 'POST' : 'PUT', payload || {}); if (key === lpOpen) drawList(key); }
+  catch (e) { toast(e.message); }
+}
+function drawList(key) {
+  const cfg = LIST_PAGES[key], P = LP[key], v = P.v, list = $('#rdList'); if (!v || !list) return;
+  P.pending = false;
+  const n = v.topics.length;
+  $('#rdState').innerHTML = cfg.state(v);
+  $('#rdShow').textContent = cfg.onScreenLabel(v);
+  $('#rdPrev').disabled = cfg.prevOff(v); $('#rdNext').disabled = cfg.nextOff(v);
+  if (document.activeElement?.id !== 'rdTitle') $('#rdTitle').value = v.title;
+  const at = key === 'chapters' ? Object.fromEntries((LP.times.v?.marks || []).map(m => [m.id, m.time])) : null;   // the time each chapter first went on screen
+  list.innerHTML = n ? v.topics.map((t, i) => `<div class="rdrow ${key === 'chapters' && t.status === 'done' ? 'upcoming' : t.status}${at ? ' withtime' : ''}" data-id="${esc(t.id)}">
+      <div class="n">${t.status === 'done' && key === 'rundown' ? '✓' : t.number}</div>
+      <input class="rdt" value="${esc(t.text)}" maxlength="120" aria-label="${cfg.noun} ${t.number}">${at ? `<div class="tm mono" title="Time in the stream when it first went on screen">${at[t.id] || '—'}</div>` : ''}
+      <div class="acts"><button class="btn sm go" data-a="${cfg.rowAction.action}" title="${esc(cfg.rowAction.title)}">${cfg.rowAction.label}</button>
+        <button class="btn sm ghost" data-a="up" ${i ? '' : 'disabled'} title="Move up">↑</button>
+        <button class="btn sm ghost" data-a="down" ${i < n - 1 ? '' : 'disabled'} title="Move down">↓</button>
+        <button class="btn sm danger" data-a="del" title="Remove">✕</button></div></div>`).join('')
+    : `<div class="empty">No ${cfg.noun}s yet. Add the first one below, or paste a list.</div>`;
+}
+// The times chapters went on screen, as time into the stream, ready for the YouTube description.
+function drawTimes() {
+  const v = LP.times.v, card = $('#tmCard'); if (!v || !card) return;
+  LP.times.pending = false;
+  const stream = v.show ? `Stream <b>${esc(v.show.title)}</b>, started ${fmtDate(v.show.startedAt)} (${v.show.source === 'youtube' ? 'from YouTube' : 'clock started by hand'}).`
+    : 'No stream yet. The first time a chapter goes on screen during a live broadcast, its time in the stream is noted.';
+  card.innerHTML = `<div class="meta">${stream}</div>
+    ${v.note ? `<div class="err" style="margin-top:6px">${esc(v.note)}</div>` : ''}
+    ${v.marks.length ? `<table style="margin-top:10px"><tbody>${v.marks.map(m => `<tr data-id="${esc(m.id)}"><td style="width:110px"><input class="tmt mono" value="${esc(m.time)}" aria-label="Time of ${esc(m.text)}" style="width:100px"></td><td>${esc(m.text)}</td>
+        <td style="width:40px"><button class="btn sm danger" data-a="forget" title="Forget this time; it is noted again the next time this chapter goes on screen">✕</button></td></tr>`).join('')}</tbody></table>` : '<div class="note" style="margin-top:8px">No times yet.</div>'}
+    ${v.waiting.length && v.marks.length ? `<div class="note">Not on screen yet: ${v.waiting.map(w => esc(w.text)).join(', ')}</div>` : ''}
+    ${v.warnings.map(w => `<div class="note" style="color:var(--amber)">${esc(w)}</div>`).join('')}
+    <h3 class="h3">Copy into the description</h3>
+    <textarea id="tmText" readonly rows="${Math.max(3, v.text.split('\n').length)}" style="width:100%;font-family:ui-monospace,Consolas,monospace">${esc(v.text)}</textarea>
+    <div class="bar" style="margin-top:8px"><button class="btn primary" id="tmCopy">Copy</button>
+      <span class="meta">YouTube turns lines like “2:15 Weather” into chapters. It needs a first line at 0:00, at least 3 chapters, and 10 seconds or more between them.</span></div>
+    <h3 class="h3">Settings</h3>
+    <div class="bar">
+      <label class="meta">First line (0:00) <input id="tmIntro" value="${esc(v.intro)}" maxlength="60" style="width:160px"></label>
+      <label class="meta">Adjust new times by <input id="tmAdjust" type="number" value="${v.adjust}" style="width:70px"> seconds</label></div>
+    <div class="bar" style="margin-top:8px">
+      <input id="tmNow" placeholder="Stream is at… (e.g. 12:30)" style="width:190px"><button class="btn" id="tmClock" title="For a stream YouTube doesn't know about: times count from here">Start the clock</button>
+      ${v.show?.source === 'manual' ? '<button class="btn" data-a="auto">Use YouTube\'s start time</button>' : ''}
+      <label class="meta">Move all times by <input id="tmShift" type="number" value="-5" style="width:70px"> s</label><button class="btn" id="tmShiftGo">Apply</button>
+      <button class="btn danger" id="tmClear">Clear times</button></div>`;
+}
+async function tm(action, payload) {
+  try { LP.times.v = await ovCall('/chapters/times' + (action ? '/' + action : ''), 'POST', payload || {}); }
+  catch (e) { toast(e.message); }
+  drawTimes(); drawList('chapters');
+}
+function wireTimes() {
+  const card = $('#tmCard');
+  card.onclick = async e => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.id === 'tmCopy') copyText(b, LP.times.v.text, 'Copy failed — select the text and copy it by hand.');
+    else if (b.dataset.a === 'forget') tm('forget', { id: b.closest('tr').dataset.id });
+    else if (b.dataset.a === 'auto') tm('auto');
+    else if (b.id === 'tmClock') tm('clock', { now: $('#tmNow').value.trim() });
+    else if (b.id === 'tmShiftGo') tm('shift', { seconds: $('#tmShift').value });
+    else if (b.id === 'tmClear' && LP.times.v.marks.length && await confirmModal({ title: 'Clear the times?', body: 'Every chapter time is forgotten. Chapters are timed again as they go on screen.', confirmText: 'Clear times' })) tm('clear');
+  };
+  card.onchange = e => {
+    const t = e.target;
+    if (t.classList.contains('tmt')) tm('set', { id: t.closest('tr').dataset.id, time: t.value });
+    else if (t.id === 'tmIntro') tm('', { intro: t.value });
+    else if (t.id === 'tmAdjust') tm('', { adjust: t.value });
+  };
+  card.onfocusout = () => setTimeout(() => { if (LP.times.pending && !(document.activeElement?.closest('#tmCard') && document.activeElement.tagName === 'INPUT')) { drawTimes(); drawList('chapters'); } }, 0);
+}
+function listView(key) {
+  const cfg = LIST_PAGES[key];
+  return async () => {
+    const here = pageGuard();
+    loading(cfg.title);
+    const [v, times] = await Promise.all([ovCall(cfg.path), cfg.times ? ovCall('/chapters/times') : null]);
+    try { await overlayInfo(); } catch {}
+    if (!here()) return;
+    lpOpen = key; LP[key].v = v; if (times) LP.times.v = times;
+    V().innerHTML = `<div class="page" style="max-width:900px">
+    <div class="bar" style="justify-content:space-between"><h1>${cfg.title}</h1><span class="meta" id="ovStatus"></span></div>
+    <p class="sub">${cfg.sub}</p>
+    <div class="card">
+      <div class="bar" style="justify-content:space-between">
+        <div class="bar"><input id="rdTitle" maxlength="60" style="width:260px" aria-label="Title shown on screen"><span id="rdState"></span></div>
+        <div class="bar">
+          <button class="btn" id="rdPrev">◀ Previous</button><button class="btn go" id="rdNext">Next ${cfg.noun} ▶</button>
+          ${cfg.noReset ? '' : '<button class="btn" id="rdReset" title="Back to the start: nothing live yet">Reset</button>'}
+          <button class="btn" id="rdShow"></button></div></div>
+      <div id="rdList" style="margin-top:12px"></div>
+      <div class="bar" style="margin-top:10px">
+        <input id="rdNew" maxlength="120" placeholder="Add a ${cfg.noun}" style="flex:1;min-width:200px"><button class="btn primary" id="rdAdd">Add</button>
+        <button class="btn" id="rdPaste">Paste a list…</button><button class="btn danger" id="rdClear">Clear all</button></div>
+    </div>
+    ${cfg.times ? '<h2>Times for the YouTube description</h2><div class="card" id="tmCard"></div>' : ''}
+    <p class="note">This overlay's address and options are on the <a href="#/overlays">Overlays</a> page; the API calls are on the <a href="#/api">API</a> page.</p>
+  </div>`;
+    if (cfg.times) { drawTimes(); wireTimes(); }
+    drawList(key); drawOverlayStatus(); rdListen();
+    const list = $('#rdList');
+    list.onclick = e => {
+      const b = e.target.closest('button[data-a]'); if (!b) return;
+      const id = b.closest('.rdrow').dataset.id, a = b.dataset.a, i = LP[key].v.topics.findIndex(t => t.id === id);
+      if (a === 'up') rd(key, 'move', { id, to: i });
+      else if (a === 'down') rd(key, 'move', { id, to: i + 2 });
+      else if (a === 'del') rd(key, 'remove', { id });
+      else rd(key, a, { id });   // goto or show
+    };
+    // a text change is saved when you leave the box or press Enter
+    list.onchange = e => { if (e.target.classList.contains('rdt')) rd(key, '', { topics: [...list.querySelectorAll('.rdrow')].map(r => ({ id: r.dataset.id, text: r.querySelector('.rdt').value })) }); };
+    list.onfocusout = () => setTimeout(() => { if (LP[key].pending && !document.activeElement?.classList.contains('rdt')) drawList(key); }, 0);
+    list.onkeydown = e => { if (e.key === 'Enter' && e.target.classList.contains('rdt')) e.target.blur(); };
+    $('#rdTitle').onchange = e => rd(key, '', { title: e.target.value });
+    $('#rdPrev').onclick = () => rd(key, 'prev'); $('#rdNext').onclick = () => rd(key, 'next');
+    const reset = $('#rdReset'); if (reset) reset.onclick = () => rd(key, 'reset');
+    $('#rdShow').onclick = () => rd(key, LP[key].v.visible ? 'hide' : 'show');
+    const add = async () => { const t = $('#rdNew').value.trim(); if (!t) return; await rd(key, 'add', { text: t }); $('#rdNew').value = ''; $('#rdNew').focus(); };
+    $('#rdAdd').onclick = add; $('#rdNew').onkeydown = e => { if (e.key === 'Enter') add(); };
+    $('#rdPaste').onclick = () => openModal(`<div class="dlg" role="dialog" aria-modal="true"><h3>Paste a list</h3>
+        <p>One ${cfg.noun} per line. This replaces the current list.</p><textarea id="rdText" rows="10" style="min-height:160px" placeholder="Top story&#10;Weather&#10;Sports">${esc(LP[key].v.topics.map(t => t.text).join('\n'))}</textarea>
+        <div class="bar" style="justify-content:flex-end"><button class="btn" data-a="no">Cancel</button><button class="btn primary" id="rdOk">Replace the list</button></div></div>`, null, (m, done) => {
+      $('#rdText', m).focus();
+      $('#rdOk', m).onclick = () => { rd(key, '', { topics: $('#rdText', m).value.split('\n').map(x => x.trim()).filter(Boolean), current: 0 }); done(); };
+    });
+    $('#rdClear').onclick = async () => {
+      if (!LP[key].v.topics.length) return;
+      if (await confirmModal({ title: 'Clear the list?', body: 'Every ' + cfg.noun + ' is removed.', confirmText: 'Clear all' })) rd(key, 'clear');
+    };
+  };
+}
+views.rundown = listView('rundown');
+views.chapters = listView('chapters');
+
+// =====================================================================
+//  Settings
+// =====================================================================
 views.settings = async () => {
+  const here = pageGuard();
   await loadMe();
+  if (!here() || !S.me) return;
   const c = S.channel, ch = S.me?.channel || {};
   V().innerHTML = `<div class="page">
     <h1>Settings</h1><p class="sub">Your sign-in and the YouTube channel this control room manages.</p>
@@ -1815,89 +2268,67 @@ views.settings = async () => {
             <dt>You're signed in as</dt><dd>${esc(S.me.email)} · until ${fmtDate(S.me.expires)}</dd>
             <dt>YouTube connection</dt><dd>${ch.broken ? '<span class="pill live">Needs reconnecting</span>' : '<span class="pill ok">Working</span>'}
               <span class="meta">· connected by ${esc(ch.connectedBy)} on ${fmtDate(ch.connectedAt)} · last token refresh ${fmtTime(ch.lastRefresh)}</span></dd>
-            <dt>Access</dt><dd>Read and manage: go live, stop, delete, stream keys, chat</dd>
+            <dt>Access</dt><dd>Read and manage: go live, stop, stream keys, chat. ${S.me.admin ? 'You\'re the owner, so you can also delete and disconnect.' : 'Only the control room owner can delete or disconnect.'}</dd>
           </dl>
           <div class="bar" style="margin-top:12px">
             <button class="btn" onclick="signIn(true)">Reconnect YouTube</button>
             <button class="btn" onclick="signOut()">Sign out</button>
-            <button class="btn danger" id="disc">Disconnect channel</button>
+            ${S.me.admin ? '<button class="btn" id="outAll">Sign out everyone</button><button class="btn danger" id="disc">Disconnect channel</button>' : ''}
           </div>
           <p class="note">The server keeps the YouTube connection, so it doesn't time out. <b>Reconnect YouTube</b> is only needed if Google revokes it (for example, after a password change). <b>Sign out</b> only signs out this browser.</p>
         </div></div>
     </div>
     <h2>Quota</h2>
     <div class="card"><div class="bar" style="justify-content:space-between">
-      <span>About <b>${num(S.quota)}</b> units used by this browser tab session, out of 10,000 per day for the whole channel.</span>
+      <span>About <b>${num(S.quota)}</b> units used by this browser tab session, out of 10,000 per day for your whole Google Cloud project.</span>
       <button class="btn sm" id="rq">Reset counter</button></div></div>
+    <h2>Google setup</h2>
+    <div class="card"><div class="bar" style="justify-content:space-between">
+      <span>How the Google Cloud project, the APIs and the sign-in key were set up.</span>
+      <button class="btn sm" onclick="showWelcome()">Show the setup guide</button></div></div>
   </div>`;
-  $('#disc').onclick = async () => {
+  const outAll = $('#outAll'); if (outAll) outAll.onclick = async () => {
+    if (!await post('/auth/logout-all')) return;
+    setSignedOut(); await loadMe(); route();
+  };
+  const disc = $('#disc'); if (disc) disc.onclick = async () => {
     const ok = await confirmModal({ title: 'Disconnect the YouTube channel?',
       body: 'The server forgets the channel and Google revokes its access. <b>Everyone</b> is signed out, and the next sign-in has to connect the channel again. Use this to switch channels or if you no longer want this control room to manage it.',
       confirmText: 'Disconnect channel', typeToConfirm: 'DISCONNECT' });
     if (!ok) return;
-    await fetch('/auth/disconnect', { method: 'POST', credentials: 'same-origin' }).catch(() => {});
+    if (!await post('/auth/disconnect')) return;
     setSignedOut(); await loadMe(); route();
   };
   $('#rq').onclick = () => { S.quota = 0; addQuota(0); views.settings(); };
 };
 
 // =====================================================================
-//  API explorer (raw endpoints: Fields / Table / JSON)
+//  Welcome: how to connect the app to Google. Shown the first time this browser opens the app,
+//  and again from "Google setup guide" (sign-in page and Settings).
 // =====================================================================
-const EP = [
-  ['Channel', 'channel', 'My channel', 1, () => ['channels', { part: 'snippet,contentDetails,statistics,status,brandingSettings,topicDetails,localizations', mine: 'true' }]],
-  ['Channel', 'playlists', 'My playlists', 1, () => ['playlists', { part: 'snippet,contentDetails,status', mine: 'true', maxResults: 25 }]],
-  ['Channel', 'subs', 'My subscriptions', 1, () => ['subscriptions', { part: 'snippet,contentDetails', mine: 'true', maxResults: 25 }]],
-  ['Channel', 'sections', 'Channel sections', 1, () => ['channelSections', { part: 'snippet,contentDetails', mine: 'true' }]],
-  ['Videos', 'uploads', 'Recent uploads', 1, async () => ['playlistItems', { part: 'snippet,contentDetails,status', playlistId: (await getChannel()).contentDetails.relatedPlaylists.uploads, maxResults: 25 }]],
-  ['Videos', 'search', 'Search my videos', 100, () => ['search', { part: 'snippet', forMine: 'true', type: 'video', maxResults: 25 }]],
-  ['Videos', 'comments', 'Comment threads', 1, async () => ['commentThreads', { part: 'snippet,replies', allThreadsRelatedToChannelId: (await getChannel()).id, maxResults: 25 }]],
-  ['Videos', 'categories', 'Video categories (US)', 1, () => ['videoCategories', { part: 'snippet', regionCode: 'US' }]],
-  ['Live', 'broadcasts', 'Live broadcasts', 1, () => ['liveBroadcasts', { part: 'snippet,contentDetails,status,statistics,monetizationDetails', broadcastStatus: 'all', broadcastType: 'all', maxResults: 25 }]],
-  ['Live', 'streams', 'Live streams', 1, () => ['liveStreams', { part: 'snippet,cdn,status,contentDetails', mine: 'true', maxResults: 25 }]],
-  ['Analytics', 'an-daily', 'Daily stats (28 days)', 0, () => [ANALYTICS, { ids: 'channel==MINE', startDate: isoDaysAgo(28), endDate: isoDaysAgo(1), dimensions: 'day', sort: 'day', metrics: 'views,estimatedMinutesWatched,averageViewDuration,subscribersGained,subscribersLost,likes,comments,shares' }]],
-  ['Analytics', 'an-demo', 'Audience age & gender', 0, () => [ANALYTICS, { ids: 'channel==MINE', startDate: isoDaysAgo(28), endDate: isoDaysAgo(1), dimensions: 'ageGroup,gender', metrics: 'viewerPercentage' }]],
-  ['Analytics', 'an-device', 'Device types', 0, () => [ANALYTICS, { ids: 'channel==MINE', startDate: isoDaysAgo(28), endDate: isoDaysAgo(1), dimensions: 'deviceType', metrics: 'views,estimatedMinutesWatched' }]],
-];
-const ex = { id: 'channel', view: 'fields', result: null, url: '', err: '' };
-const redact = o => JSON.parse(JSON.stringify(o, (k, v) => k === 'streamName' ? '•••• hidden (see Streams & keys)' : k === '__url' ? undefined : v));
-function flatten(o, p = '', out = []) {
-  if (Array.isArray(o)) { if (!o.length) out.push([p, '[]']); else if (o.every(v => typeof v !== 'object' || v === null)) out.push([p, o.join(', ')]); else o.forEach((v, i) => flatten(v, `${p}[${i}]`, out)); }
-  else if (o && typeof o === 'object') { const ks = Object.keys(o); if (!ks.length) out.push([p, '{}']); ks.forEach(k => flatten(o[k], p ? `${p}.${k}` : k, out)); }
-  else out.push([p, o]);
-  return out;
-}
-views.explorer = async id => {
-  if (id && id !== ex.id) { ex.id = id; ex.result = null; ex.err = ''; }
-  const e = EP.find(x => x[1] === ex.id) || EP[0];
-  let g = '';
-  V().innerHTML = `<div class="page" style="max-width:1100px">
-    <h1>API explorer</h1><p class="sub">Run a raw API call and see every field it returns.</p>
-    <div class="ex"><div class="eps card" style="padding:8px">${EP.map(x => (x[0] !== g ? `<div class="g">${esc(g = x[0])}</div>` : '') +
-      `<a href="#/explorer/${x[1]}" class="${x[1] === e[1] ? 'on' : ''}"><span class="c ${x[3] >= 50 ? 'hi' : ''}">${x[3] ? x[3] + ' u' : 'free'}</span>${esc(x[2])}</a>`).join('')}</div>
-      <div style="min-width:0"><div class="card"><div class="bar" style="justify-content:space-between"><b>${esc(e[2])}</b><button class="btn primary" id="run">Run</button></div>
-        <div class="note mono" style="margin-top:8px;word-break:break-all" id="exurl">${esc(ex.url)}</div>
-        ${e[3] >= 50 ? `<div class="note" style="color:var(--amber)">Costs ${e[3]} units per call.</div>` : ''}${ex.err ? `<div class="err" style="margin-top:6px">${esc(ex.err)}</div>` : ''}</div>
-        <div id="exout"></div></div></div></div>`;
-  $('#run').onclick = async () => {
-    $('#run').disabled = true; $('#run').textContent = 'Running…';
-    try { const [p, params] = await e[4](); const r = await api(p, params, e[3]); ex.url = 'GET ' + r.__url; ex.result = redact(r); ex.err = ''; }
-    catch (err) { if (err instanceof AuthError) throw err; ex.err = err.message; ex.result = null; }
-    views.explorer().catch(showError);
-  };
-  renderEx();
-};
-function renderEx() {
-  const r = ex.result, out = $('#exout'); if (!r || !out) return;
-  let body = '';
-  if (ex.view === 'json') body = `<pre>${esc(JSON.stringify(r, null, 2))}</pre>`;
-  else if (ex.view === 'fields') { const rows = flatten(r.items?.[0] ?? r);
-    body = `<div class="note" style="margin-bottom:8px">${rows.length} fields${r.items ? ' per item (values from the first)' : ''}.</div><table><thead><tr><th>Field</th><th>Example value</th></tr></thead><tbody>${
-      rows.map(([k, v]) => `<tr><td class="path">${esc(k)}</td><td class="val">${esc(String(v))}</td></tr>`).join('')}</tbody></table>`; }
-  else if (r.columnHeaders) body = `<table><thead><tr>${r.columnHeaders.map(c => `<th>${esc(c.name)}</th>`).join('')}</tr></thead><tbody>${(r.rows || []).map(row => `<tr>${row.map(v => `<td>${esc(typeof v === 'number' ? +v.toFixed(2) : v)}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
-  else body = `<table><thead><tr><th>Title / name</th><th>ID</th><th>Status</th></tr></thead><tbody>${(r.items || []).map(i => `<tr><td>${esc(i.snippet?.title ?? i.snippet?.topLevelComment?.snippet?.textOriginal ?? '')}</td><td class="mono">${esc(typeof i.id === 'string' ? i.id : JSON.stringify(i.id))}</td><td>${esc(i.status?.lifeCycleStatus ?? i.status?.streamStatus ?? i.status?.privacyStatus ?? '')}</td></tr>`).join('')}</tbody></table>`;
-  out.innerHTML = `<div class="tabs">${[['fields', 'Fields'], ['table', 'Table'], ['json', 'Raw JSON']].map(([k, l]) => `<button class="btn sm ${ex.view === k ? 'on' : ''}" data-v="${k}">${l}</button>`).join('')}</div><div class="card" style="overflow:auto">${body}</div>`;
-  out.querySelectorAll('.tabs .btn').forEach(b => b.onclick = () => { ex.view = b.dataset.v; renderEx(); });
+function showWelcome() {
+  const cb = `${location.origin}/auth/callback`;
+  const li = t => `<li style="margin-bottom:10px">${t}</li>`;
+  return openModal(`<div class="dlg wide" role="dialog" aria-modal="true" aria-labelledby="wlTitle">
+      <h3 id="wlTitle" style="font-size:19px">Welcome to the control room</h3>
+      <p>This app manages your YouTube channel through Google's YouTube APIs, so Google has to be set up once. It takes about 10 minutes, and you only do it on the first install.</p>
+      <ol style="padding-left:20px;margin:0 0 6px;color:var(--text)">
+        ${li(`<b>Make a Google Cloud project.</b> Open <span class="mono">console.cloud.google.com</span>, sign in with the Google account that manages the channel, and create a new project.`)}
+        ${li(`<b>Turn on two APIs.</b> In <i>APIs &amp; Services → Library</i>, enable <b>YouTube Data API v3</b> and <b>YouTube Analytics API</b>. (Without the second one the Dashboard and Analytics pages stay empty.)`)}
+        ${li(`<b>Set up the consent screen.</b> In <i>APIs &amp; Services → OAuth consent screen</i>, choose <b>External</b> and fill in the app name and your email. Add these two scopes: <span class="mono">…/auth/youtube.force-ssl</span> and <span class="mono">…/auth/yt-analytics.readonly</span>. Add your own Google account as a <b>test user</b>.
+          <br><span class="meta">Then use <b>Publish app</b> to move it out of “Testing”. A testing app's Google connection expires after 7 days, which would sign the server out between shows. Google will warn that the app is unverified when you sign in; for an app only you use, that's expected: choose Advanced → continue.</span>`)}
+        ${li(`<b>Make the sign-in key.</b> In <i>APIs &amp; Services → Credentials</i>, choose <i>Create credentials → OAuth client ID → Web application</i>. Under <b>Authorized redirect URIs</b> add:
+          <div class="bar" style="margin:6px 0 2px"><span class="mono" style="word-break:break-all">${esc(cb)}</span><button class="btn sm" id="wlCopy">Copy</button></div>
+          <span class="meta">Google only accepts a public domain here (or localhost). If this server is on a private name like <span class="mono">.lan</span>, use a public name that points to it and set <span class="mono">CALLBACK_URL</span> to it on the server.</span>`)}
+        ${li(`<b>Give the server the key.</b> Copy the <b>Client ID</b> and <b>Client secret</b> into <span class="mono">/etc/overlay-relay.env</span> as <span class="mono">GOOGLE_CLIENT_ID=</span> and <span class="mono">GOOGLE_CLIENT_SECRET=</span>, then run <span class="mono">systemctl restart overlay-relay</span>.`)}
+        ${li(`<b>Sign in and connect the channel.</b> Press <b>Sign in with Google</b>, pick the account (or Brand Account) that owns the channel, and leave every permission box ticked. The sign-in page then shows the <b>channel ID</b>: put it in the env file as <span class="mono">ALLOWED_CHANNEL_ID=</span>, restart again, and sign in once more. After that the server keeps the connection by itself.`)}
+      </ol>
+      <p class="meta" style="margin:0 0 14px">Good to know: Google gives the whole project <b>10,000 quota units a day</b>; the quota line on the Dashboard counts what this browser used. You can open this guide again from the sign-in page or Settings.</p>
+      <div class="bar" style="justify-content:flex-end"><button class="btn primary" id="wlOk">Got it</button></div>
+    </div>`, null, (m, done) => {
+    $('#wlCopy', m).onclick = e => copyText(e.target, cb, 'Copy failed — select the address and copy it by hand.');
+    $('#wlOk', m).onclick = () => done(); $('#wlOk', m).focus();
+  });
 }
 
 // =====================================================================
@@ -1909,6 +2340,7 @@ addQuota(0); renderChan();
   renderBanner();
   if (S.me) { try { await getChannel(); } catch (e) { showError(e); return; } }
   route();
+  if (!store.get('ytx.welcomed')) { store.set('ytx.welcomed', '1'); showWelcome(); }   // first open in this browser only
 })();
 </script>
 </body>

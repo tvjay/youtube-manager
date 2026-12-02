@@ -1,19 +1,31 @@
 # youtube.lan — the YouTube Control Room.
 # youtube.303north.com is the same site under a public name: Google only sends sign-ins back to a
 # public domain, so the sign-in callback uses it (CALLBACK_URL); everything else is used as youtube.lan.
-# Certificate /etc/ssl/303north/ covers both names.
+# TLS: a self-signed certificate is created at install in /etc/youtube-control-room/tls/. To use your own,
+# replace fullchain.pem and privkey.pem there (or link to yours), then: nginx -t && systemctl reload nginx
+
+# Used by snippets/control-room.conf
+log_format ycr_noquery '$remote_addr [$time_local] $request_method $uri $status $body_bytes_sent "$http_user_agent"';
+limit_req_zone  $binary_remote_addr zone=ycr_auth:1m   rate=30r/m;
+limit_conn_zone $binary_remote_addr zone=ycr_events:1m;
+map $uri $ycr_frame { default "DENY"; ~^/overlay/ ""; }
+map $uri $ycr_csp {
+    default "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; media-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+    ~^/overlay/ "";
+}
 
 server {
     listen 80;
     server_name youtube.lan youtube.303north.com;
+    access_log /var/log/nginx/access.log ycr_noquery;
     return 301 https://youtube.lan$request_uri;
 }
 
 server {
     listen 443 ssl;
     server_name youtube.lan youtube.303north.com;
-    ssl_certificate     /etc/ssl/303north/fullchain.pem;
-    ssl_certificate_key /etc/ssl/303north/privkey.pem;
+    ssl_certificate     /etc/youtube-control-room/tls/fullchain.pem;
+    ssl_certificate_key /etc/youtube-control-room/tls/privkey.pem;
     ssl_protocols       TLSv1.2 TLSv1.3;
     include snippets/control-room.conf;
 }

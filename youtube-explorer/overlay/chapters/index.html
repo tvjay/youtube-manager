@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1920, height=1080">
+<title>Chapters Overlay</title>
+<!-- Colour emoji for machines without an emoji font (e.g. Linux keyers), served by the control room itself -->
+<style>@font-face { font-family: "Noto Color Emoji"; src: local("Noto Color Emoji"), url("/overlay/fonts/emoji.ttf") format("truetype"); }</style>
+<!--
+  Chapters overlay. Browser source, 1920×1080, transparent.
+  A lower third with the current chapter's title. It stays up until it is hidden; change the chapter while it is up
+  and the title swaps. Chapters are written on the control room's Chapters page and run with the Chapters API
+  (see docs/CHAPTERS.md).
+  URL options:
+    pos=         bottom-left (default) | bottom-center | bottom-right | top-left | top-center | top-right
+    scale=1      size multiplier, e.g. 0.8 or 1.25
+    label=       a small label above the title, e.g. label=Chapter (none by default)
+-->
+<style>
+  /* Same look as the Now Playing card: a plain dark card with a coloured left edge. */
+  :root { --scale: 1; --emoji: "Noto Color Emoji", "Apple Color Emoji", "Segoe UI Emoji";
+          --font: "Segoe UI", system-ui, "Noto Sans", sans-serif; }
+  html, body { margin: 0; width: 100%; height: 100%; background: transparent; overflow: hidden; }
+  body { font-family: var(--font), var(--emoji); }
+
+  .stage { position: absolute; inset: 0; padding: 45px; display: flex; pointer-events: none; }
+  .stage.bottom-left   { align-items: flex-end;   justify-content: flex-start; }
+  .stage.bottom-center { align-items: flex-end;   justify-content: center; }
+  .stage.bottom-right  { align-items: flex-end;   justify-content: flex-end; }
+  .stage.top-left      { align-items: flex-start; justify-content: flex-start; }
+  .stage.top-center    { align-items: flex-start; justify-content: center; }
+  .stage.top-right     { align-items: flex-start; justify-content: flex-end; }
+
+  .card {
+    --u: var(--scale);
+    box-sizing: border-box; min-width: calc(640px * var(--u)); max-width: min(calc(1500px * var(--u)), 100%);
+    background: rgba(14, 16, 21, .94); color: #fff; border-left: calc(10px * var(--u)) solid #14b8a6; border-radius: calc(14px * var(--u));
+    padding: calc(22px * var(--u)) calc(40px * var(--u)) calc(24px * var(--u)) calc(30px * var(--u));
+    box-shadow: 0 calc(12px * var(--u)) calc(40px * var(--u)) rgba(0, 0, 0, .45);
+    opacity: 0; transform: translateY(calc(30px * var(--u)));            /* rises in from below */
+    transition: opacity .3s ease, transform .35s cubic-bezier(.2, .8, .2, 1);
+  }
+  .top-left .card, .top-center .card, .top-right .card { transform: translateY(calc(-30px * var(--u))); }
+  .card.show { opacity: 1; transform: none; }
+  .label { color: #5eead4; font: 800 calc(19px * var(--u)) var(--font); letter-spacing: .14em; text-transform: uppercase; margin-bottom: calc(6px * var(--u)); }
+  .label:empty { display: none; }
+  .title { font: 700 calc(56px * var(--u)) / 1.15 var(--font), var(--emoji); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .setup { position: absolute; left: 20px; top: 20px; font: 600 22px system-ui, sans-serif; color: #fff;
+           background: rgba(200, 30, 30, .85); padding: 10px 16px; border-radius: 8px; }
+</style>
+</head>
+<body>
+<div class="stage" id="stage"><div class="card" id="card"><div class="label" id="label"></div><div class="title" id="title"></div></div></div>
+<script>
+'use strict';
+const q = new URLSearchParams(location.search);
+const POS = ['bottom-left', 'bottom-center', 'bottom-right', 'top-left', 'top-center', 'top-right'].includes(q.get('pos')) ? q.get('pos') : 'bottom-left';
+const SCALE = Math.min(3, Math.max(0.3, +q.get('scale') || 1));
+const LABEL = (q.get('label') || '').slice(0, 30);
+document.documentElement.style.setProperty('--scale', SCALE);
+const $ = id => document.getElementById(id);
+const card = $('card');
+$('stage').classList.add(POS);
+$('label').textContent = LABEL;
+
+let shown = null, swapTimer = null;   // what is on screen now (null = nothing)
+
+function render(s) {
+  const text = s.visible && s.current ? s.topics[s.current - 1]?.text || null : null;
+  if (text === shown) return;
+  clearTimeout(swapTimer);
+  const go = () => { $('title').textContent = text; void card.offsetWidth; card.classList.add('show'); };
+  if (!text) card.classList.remove('show');
+  else if (card.classList.contains('show')) { card.classList.remove('show'); swapTimer = setTimeout(go, 300); }   // out, then in with the new title
+  else go();
+  shown = text;
+}
+
+{
+  const connect = () => {
+    const es = new EventSource('/overlay/api/events?role=chapters');
+    es.addEventListener('chapters', e => render(JSON.parse(e.data)));
+    es.onerror = () => {
+      if (es.readyState === EventSource.CLOSED) {
+        if (!document.querySelector('.setup')) document.body.append(Object.assign(document.createElement('div'), { className: 'setup', textContent: 'Chapters overlay: server unreachable — retrying' }));
+        setTimeout(connect, 5000);
+      }
+    };
+    es.onopen = () => document.querySelector('.setup')?.remove();
+  };
+  connect();
+}
+</script>
+</body>
+</html>

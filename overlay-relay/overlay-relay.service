@@ -7,6 +7,8 @@ Wants=network-online.target
 ExecStart=/usr/bin/node /usr/lib/youtube-control-room/server.js
 EnvironmentFile=/etc/overlay-relay.env
 StateDirectory=overlay-relay
+# key that encrypts the stored YouTube token (root-only file, handed to the service by systemd)
+LoadCredential=token-key:/etc/overlay-relay.key
 Restart=always
 RestartSec=2
 DynamicUser=yes
@@ -14,6 +16,23 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+# refuse other calls with an error instead of killing the process (Node probes for some and falls back)
+SystemCallErrorNumber=EPERM
+UMask=0077
 
 [Install]
 WantedBy=multi-user.target
