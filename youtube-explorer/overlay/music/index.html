@@ -83,6 +83,7 @@
 </div>
 <audio id="audio" preload="auto"></audio>
 <script src="/overlay/live.js"></script>
+<script src="/overlay/ograf-look.js"></script>
 <script>
 'use strict';
 const q = new URLSearchParams(location.search);
@@ -97,6 +98,7 @@ const $ = id => document.getElementById(id);
 const stage = $('stage'), card = $('card'), audio = $('audio');
 stage.classList.add(POS);
 
+const look = makeLook('music');
 let S = null, offset = 0, loadedId = null, playId = null, shownKey = null, swapTimer = null, introTimer = null, blocked = false;
 const serverNow = () => Date.now() + offset;
 // where the song should be right now, in seconds
@@ -161,6 +163,13 @@ function fill(t) {
   } else $('artBox').replaceWith(placeholder());
   $('prog').classList.toggle('none', !t.duration);
 }
+// the song as values a graphic's fields can be linked to (Overlays page → Look)
+function musicValues(t) {
+  const d = t.duration || 0, pos = Math.max(0, Math.min(d || Infinity, AUDIO && loadedId && !audio.paused ? audio.currentTime : target()));
+  return { title: t.title || 'Untitled', artist: t.artist || '', album: t.album || '',
+    art: t.art ? new URL(`/overlay/api/music/art/${encodeURIComponent(t.id)}?v=${t.art}`, location.href).href : '',
+    duration: Math.round(d), position: Math.floor(pos), percent: d ? Math.min(100, Math.round(pos / d * 100)) : 0 };
+}
 function syncGraphic() {
   clearTimeout(introTimer);
   const p = S.player, t = S.track;
@@ -170,6 +179,11 @@ function syncGraphic() {
     if (left <= 0) visible = false; else introTimer = setTimeout(syncGraphic, left * 1000);
   }
   card.classList.toggle('playing', !!p.playing);
+  if (look.active) {
+    card.classList.remove('show'); shownKey = null;
+    if (visible) look.show(musicValues(t), ['position', 'percent']); else look.hide();
+    return;
+  }
   const key = visible ? `${t.id}:${t.art}:${t.title}:${t.artist}` : null;
   if (key === shownKey) return;
   clearTimeout(swapTimer);
@@ -186,6 +200,8 @@ setInterval(() => {
   if (!S) return;
   const playingHere = AUDIO && loadedId && !audio.paused;
   if (++ticks % 20 === 0 && playingHere && S.player.playing) resync(false);
+  // a graphic with the time played linked to a field gets it once a second (show() only sends real changes)
+  if (look.active && ticks % 4 === 0 && S.track && S.player.playing) { syncGraphic(); return; }
   const d = S.track?.duration;
   if (!d || !card.classList.contains('show')) return;
   const pos = playingHere ? audio.currentTime : target();
@@ -194,6 +210,7 @@ setInterval(() => {
 
 // ---------------- connection
 listen(`/overlay/api/events?role=music&audio=${AUDIO ? 1 : 0}&pid=${PID}`, {
+  look: v => { if (look.set(v)) { card.classList.remove('show'); shownKey = null; if (S) syncGraphic(); } },
   music: d => { S = d; offset = S.serverNow - Date.now(); syncGraphic(); syncAudio(); },
 }, down => { if (down) note('Now Playing overlay: server unreachable — retrying'); else if (!blocked) note(''); });
 </script>

@@ -14,6 +14,7 @@
     pos=         top-left (default) | top-center | top-right | bottom-left | bottom-center | bottom-right
     scale=1      size multiplier, e.g. 0.8 or 1.25
     max=8        most topics shown at once; a longer list scrolls to keep the live topic in view
+  An OGraf graphic can replace the card: choose it on the control room's Overlays page (Look). The URL options then don't apply.
 -->
 <style>
   /* A plain dark card like the other overlays, with a blue edge; the live topic is highlighted and finished ones fade. */
@@ -65,6 +66,7 @@
 <body>
 <div class="stage" id="stage"><div class="card" id="card"><div class="head" id="head"></div><div class="list" id="list"></div><div class="more" id="more"></div></div></div>
 <script src="/overlay/live.js"></script>
+<script src="/overlay/ograf-look.js"></script>
 <script>
 'use strict';
 const q = new URLSearchParams(location.search);
@@ -91,8 +93,20 @@ function row(t) {
   return r;
 }
 
+let last = null;
+const look = makeLook('rundown');
+
 function render(s) {
+  last = s;
   const topics = s.topics, n = topics.length;
+  if (look.active) {
+    if (!s.visible || !n) { look.hide(); return; }
+    const cur = s.current ? topics[s.current - 1] : null;
+    look.show({ title: s.title, currentText: cur?.text || '', nextText: (s.current ? topics[s.current] : !s.finished ? topics[0] : null)?.text || '',
+      current: s.current || 0, count: n, finished: !!s.finished, topics: topics.map(t => t.text),
+      items: topics.map(t => ({ number: t.number, text: t.text, status: t.status })) });
+    return;
+  }
   $('head').textContent = s.title;
   // a long list scrolls so the live topic (and the one before it) stays in view
   const live = s.current ? s.current - 1 : s.finished ? n - 1 : 0;
@@ -116,7 +130,12 @@ function render(s) {
   card.classList.toggle('show', s.visible && n > 0);
 }
 
-listen('/overlay/api/events?role=rundown', { rundown: render }, setupNote('Rundown overlay'));
+function setLook(v) {
+  if (!look.set(v)) return;
+  card.classList.remove('show');
+  if (last) render(last);
+}
+listen('/overlay/api/events?role=rundown', { look: setLook, rundown: render }, setupNote('Rundown overlay'));
 </script>
 </body>
 </html>

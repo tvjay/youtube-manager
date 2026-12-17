@@ -15,6 +15,7 @@
     pos=         bottom-left (default) | bottom-center | bottom-right | top-left | top-center | top-right
     scale=1      size multiplier, e.g. 0.8 or 1.25
     label=       a small label above the title, e.g. label=Chapter (none by default)
+  An OGraf graphic can replace the card: choose it on the control room's Overlays page (Look). The URL options then don't apply.
 -->
 <style>
   /* Same look as the Now Playing card: a plain dark card with a coloured left edge. */
@@ -53,6 +54,7 @@
 <body>
 <div class="stage" id="stage"><div class="card" id="card"><div class="label" id="label"></div><div class="title" id="title"></div></div></div>
 <script src="/overlay/live.js"></script>
+<script src="/overlay/ograf-look.js"></script>
 <script>
 'use strict';
 const q = new URLSearchParams(location.search);
@@ -65,10 +67,17 @@ const card = $('card');
 $('stage').classList.add(POS);
 $('label').textContent = LABEL;
 
-let shown = null, swapTimer = null;   // what is on screen now (null = nothing)
+let shown = null, swapTimer = null, last = null;   // what is on screen now (null = nothing), the latest state
+const look = makeLook('chapters');
 
 function render(s) {
+  last = s;
   const text = s.visible && s.current ? s.topics[s.current - 1]?.text || null : null;
+  if (look.active) {
+    if (!text) look.hide();
+    else look.show({ title: text, number: s.current, count: s.topics.length, nextText: s.topics[s.current]?.text || '', label: LABEL });
+    return;
+  }
   if (text === shown) return;
   clearTimeout(swapTimer);
   const go = () => { $('title').textContent = text; void card.offsetWidth; card.classList.add('show'); };
@@ -78,7 +87,13 @@ function render(s) {
   shown = text;
 }
 
-listen('/overlay/api/events?role=chapters', { chapters: render }, setupNote('Chapters overlay'));
+// a new look: the card goes, the graphic comes (or back)
+function setLook(v) {
+  if (!look.set(v)) return;
+  clearTimeout(swapTimer); card.classList.remove('show'); shown = null;
+  if (last) render(last);
+}
+listen('/overlay/api/events?role=chapters', { look: setLook, chapters: render }, setupNote('Chapters overlay'));
 </script>
 </body>
 </html>

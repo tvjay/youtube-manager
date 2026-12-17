@@ -1,17 +1,17 @@
-// OGraf graphics (https://ograf.ebu.io): a library of uploaded graphic packages and the list of those on air.
+// OGraf graphics (https://ograf.ebu.io): a library of uploaded graphic packages.
 //
 // A package is a .zip holding a manifest (<name>.ograf.json) and the files it names (main.js, images, fonts…).
-// Packages are unpacked into <dir>/<id>/files with their details in <dir>/<id>/meta.json. The overlay page
-// (/overlay/ograf/) runs each graphic in a sandboxed frame; this module only stores them and tracks what is on air.
+// Packages are unpacked into <dir>/<id>/files with their details in <dir>/<id>/meta.json. The overlays
+// (overlay-looks.js) run a graphic in a sandboxed frame; this module only stores the packages.
 //
-//   makeOgraf({ dir, write, onChange }) -> { list, add, remove, file, view, apply }
+//   makeOgraf({ dir, write }) -> { list, get, add, remove, file }
 'use strict';
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
 const crypto = require('crypto');
 
-const MAX_FILES = 2000, MAX_UNPACKED = 200 * 1048576, MAX_ON_AIR = 20, MAX_DATA = 60000;
+const MAX_FILES = 2000, MAX_UNPACKED = 200 * 1048576;
 const ID_RE = /^[A-Za-z0-9][\w.-]{0,63}$/;
 const fail = (status, message) => Object.assign(new Error(message), { status });
 
@@ -60,35 +60,19 @@ function unzip(buf) {
   return files;
 }
 
-module.exports = function makeOgraf({ dir, write, onChange }) {
+module.exports = function makeOgraf({ dir, write }) {
   fs.mkdirSync(dir, { recursive: true });
   for (const f of fs.readdirSync(dir)) if (f.includes('.new-')) fs.rmSync(path.join(dir, f), { recursive: true, force: true });   // an upload that never finished
   const library = new Map();    // id -> meta
-  const onAir = new Map();      // id -> { id, data, step, rev, dataRev, stepRev, since }
-  let seq = 0;
   for (const f of fs.readdirSync(dir)) {
     try { const m = JSON.parse(fs.readFileSync(path.join(dir, f, 'meta.json'), 'utf8')); if (m.id === f) library.set(m.id, m); }
     catch { /* not a package */ }
   }
-  const changed = () => { seq++; onChange?.(view()); };
 
   const publicMeta = m => ({ id: m.id, name: m.name, description: m.description, version: m.version, stepCount: m.stepCount, layer: m.layer,
     schema: m.schema, customActions: m.customActions, thumbnail: m.thumbnail ? fileUrl(m, m.thumbnail) : '', main: m.main, size: m.size, addedAt: m.addedAt });
   const list = () => [...library.values()].sort((a, b) => a.name.localeCompare(b.name)).map(publicMeta);
   const fileUrl = (m, rel) => `/overlay/api/ograf/files/${encodeURIComponent(m.id)}/${rel.split('/').map(encodeURIComponent).join('/')}?v=${m.addedAt}`;
-
-  // the values a graphic starts with: its own defaults, then what was asked for
-  function withDefaults(m, data) {
-    const out = {};
-    for (const [k, p] of Object.entries(m.schema?.properties || {})) if (p && typeof p === 'object' && 'default' in p) out[k] = p.default;
-    return { ...out, ...data };
-  }
-  function cleanData(data) {
-    if (data == null) return {};
-    if (typeof data !== 'object' || Array.isArray(data)) throw fail(400, 'The data must be a JSON object.');
-    if (JSON.stringify(data).length > MAX_DATA) throw fail(413, 'The data is too big.');
-    return data;
-  }
 
   function add(buf) {
     if (buf.length < 22 || buf.readUInt32LE(0) !== 0x04034b50) throw fail(415, 'That isn\'t a zip file. Upload the .ograf.zip package.');
@@ -121,8 +105,6 @@ module.exports = function makeOgraf({ dir, write, onChange }) {
       fs.renameSync(tmp, final);
     } catch (e) { fs.rmSync(tmp, { recursive: true, force: true }); throw e; }
     library.set(man.id, meta);
-    const air = onAir.get(man.id);
-    if (air) { air.rev++; changed(); }   // pages load the new version
     return publicMeta(meta);
   }
 
@@ -130,7 +112,6 @@ module.exports = function makeOgraf({ dir, write, onChange }) {
     if (!library.has(id)) throw fail(404, 'That graphic isn\'t in the library.');
     library.delete(id);
     fs.rmSync(path.join(dir, id), { recursive: true, force: true });
-    if (onAir.delete(id)) changed();
   }
 
   // a file in a package: { path, type }, or null
@@ -141,40 +122,6 @@ module.exports = function makeOgraf({ dir, write, onChange }) {
     return { path: full, type: typeOf(rel) };
   }
 
-  function view() {
-    return { seq, onAir: [...onAir.values()].map(a => { const m = library.get(a.id); return { ...a, name: m.name, layer: m.layer, stepCount: m.stepCount, url: fileUrl(m, m.main) }; }) };
-  }
-
-  function apply(action, input = {}) {
-    if (action === 'clear') { if (onAir.size) { onAir.clear(); changed(); } return view(); }
-    const id = typeof input.id === 'string' ? input.id : '';
-    const m = library.get(id);
-    if (!m) throw fail(id ? 404 : 400, id ? 'That graphic isn\'t in the library.' : 'Say which graphic (id).');
-    const a = onAir.get(id);
-    const needAir = () => { if (!a) throw fail(409, 'That graphic isn\'t on air.'); };
-    const stepNo = v => { const n = +v; if (!Number.isInteger(n) || n < 1 || n > m.stepCount) throw fail(400, `Steps are numbered 1 to ${m.stepCount}.`); return n - 1; };
-    switch (action) {
-      case 'play': {
-        const data = cleanData(input.data);
-        if (a) { a.data = { ...a.data, ...data }; a.dataRev++; }   // already up: just change what it says
-        else {
-          if (onAir.size >= MAX_ON_AIR) throw fail(409, 'Too many graphics are on air. Stop one first.');
-          onAir.set(id, { id, data: withDefaults(m, data), step: input.step ? stepNo(input.step) : 0, rev: 1, dataRev: 0, stepRev: 0, since: Date.now() });
-        }
-        break;
-      }
-      case 'update': needAir(); a.data = { ...a.data, ...cleanData(input.data) }; a.dataRev++; break;
-      case 'next': needAir();
-        if (a.step + 1 >= m.stepCount) throw fail(409, 'That was the last step.');
-        a.step++; a.stepRev++; break;
-      case 'step': needAir(); a.step = stepNo(input.step); a.stepRev++; break;
-      case 'stop': needAir(); onAir.delete(id); break;
-      default: throw fail(404, 'Unknown action.');
-    }
-    changed();
-    return view();
-  }
-
-  return { list, add, remove, file, view, apply };
+  return { list, get: id => library.get(id) || null, add, remove, file };
 };
 module.exports.unzip = unzip;

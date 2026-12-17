@@ -68,6 +68,7 @@
 <body>
 <div class="stage" id="stage"><div class="card" id="card"></div></div>
 <script src="/overlay/live.js"></script>
+<script src="/overlay/ograf-look.js"></script>
 <script>
 'use strict';
 const q = new URLSearchParams(location.search);
@@ -80,7 +81,10 @@ document.documentElement.style.setProperty('--scale', BASE_SIZE * SCALE);
 const stage = document.getElementById('stage'), card = document.getElementById('card');
 stage.classList.add(POS);
 
-let lastShownAt = null, hideTimer = null, swapTimer = null;
+let lastShownAt = null, hideTimer = null, swapTimer = null, lastMsg = null;
+const look = makeLook('chat');
+const lookValues = m => ({ author: m.author || '', text: m.text || '', avatar: m.avatar || '', amount: m.amount || '', tag: m.tag || '',
+  kind: m.amount ? 'superchat' : m.tag ? 'member' : 'chat', member: !!m.member, moderator: !!m.moderator });
 
 function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
 
@@ -106,6 +110,11 @@ function build(m) {
 
 function show(m) {
   clearTimeout(hideTimer); clearTimeout(swapTimer);
+  if (look.active) {
+    look.show(lookValues(m));
+    if (HIDE) hideTimer = setTimeout(hide, HIDE * 1000);
+    return;
+  }
   const go = () => {
     build(m);
     void card.offsetWidth;            // commit the hidden state so the transition plays (works even when not rendering frames)
@@ -115,10 +124,13 @@ function show(m) {
   if (card.classList.contains('show')) { card.classList.remove('show'); swapTimer = setTimeout(go, 300); }  // animate out, then in
   else go();
 }
-function hide() { clearTimeout(hideTimer); clearTimeout(swapTimer); card.classList.remove('show'); }
+function hide() { clearTimeout(hideTimer); clearTimeout(swapTimer); card.classList.remove('show'); look.hide(); }
 
 listen('/overlay/api/events', {
+  // a new look: take down what is up and show the same message the new way
+  look: v => { if (!look.set(v)) return; const m = lastMsg; hide(); if (m) show(m); },
   state: ({ message }) => {
+    lastMsg = message;
     if (!message) { lastShownAt = null; hide(); }
     // shownAt changes on every click, so re-clicking the same message replays it; reconnects don't
     else if (message.shownAt !== lastShownAt) { lastShownAt = message.shownAt; show(message); }

@@ -7,7 +7,8 @@
 //  /api/yt/*      Proxy to the YouTube Data API v3, using the channel's token.
 //  /overlay/api/* Chat overlay relay (Server-Sent Events to OBS/vMix/keyer pages).
 //  /overlay/api/music/*  Music library + shared player for the Now Playing overlay.
-//  /overlay/api/ograf/*  OGraf graphics: upload packages (.ograf.zip), put them on air, change them, stop them.
+//  /overlay/api/ograf/*  OGraf graphics: upload packages (.ograf.zip) and keep the library.
+//                        /ograf/looks/<overlay>: give the chat, Now Playing, rundown or chapters overlay an OGraf graphic as its look.
 //
 // No dependencies (Node 20+). Listens on 127.0.0.1 only; nginx terminates TLS.
 //
@@ -38,6 +39,8 @@ const chatStreams = require('./chat-stream');
 const makeList = require('./topic-list');
 const makeChapterTimes = require('./chapter-times');
 const makeOgraf = require('./ograf');
+const BOOT = String(Date.now());
+const makeLooks = require('./overlay-looks');
 
 const PORT = +process.env.PORT || 3100;
 const CLIENT_ID = process.env.GOOGLE_CLIENT_ID || '';
@@ -248,9 +251,11 @@ async function liveBroadcastStart() {
 chapterTimes = makeChapterTimes({ file: path.join(STATE_DIR, 'chapter-times.json'), write: writeAtomic, topics: () => chapters.view().topics,
   lookup: liveBroadcastStart, cacheMs: process.env.CHAPTER_START_CACHE_MS ? +process.env.CHAPTER_START_CACHE_MS : 20e3, onChange: v => send(listEvent('chapterTimes', v), 'control') });
 const LISTS = { '/rundown': rundown, '/chapters': chapters };
-// OGraf graphics: a library of uploaded packages, and the ones on air
-const ografEvent = v => `event: ograf\ndata: ${JSON.stringify({ ...v, serverNow: Date.now() })}\n\n`;
-const ograf = makeOgraf({ dir: path.join(STATE_DIR, 'ograf'), write: writeAtomic, onChange: v => send(ografEvent(v), 'ograf', 'control') });
+// OGraf graphics: a library of uploaded packages
+const ograf = makeOgraf({ dir: path.join(STATE_DIR, 'ograf'), write: writeAtomic });
+// each overlay's look: its classic card, or an OGraf graphic fed with the overlay's data (sent to that overlay's pages as `look`)
+const looks = makeLooks({ file: path.join(STATE_DIR, 'looks.json'), write: writeAtomic, graphic: id => ograf.get(id), onChange: o => send(lookEvent(o), o) });
+const lookEvent = o => listEvent('look', looks.view(o));
 const stateEvent = () => `id: ${seq}\nevent: state\ndata: ${JSON.stringify({ seq, message: current })}\n\n`;
 function broadcastOverlay() { seq++; send(stateEvent(), 'chat'); }
 setInterval(() => send(': ping\n\n'), 25000);
@@ -272,26 +277,26 @@ async function handleOgraf(req, res, url, op, isControl) {
   }
   if (!isControl) return json(res, 403, { error: 'Sign in to the control room first.' });
   const fixed = e => { if (!e.status) throw e; return json(res, e.status, { error: e.message }); };
-  if (req.method === 'GET' && op === '/library') return json(res, 200, { graphics: ograf.list(), ...ograf.view() });
+  if (req.method === 'GET' && op === '/library') return json(res, 200, { graphics: ograf.list() });
   if (req.method === 'POST' && op === '/upload') {
     let body;
     try { body = await readBody(req, MAX_OGRAF); } catch { return json(res, 413, { error: 'Packages can be up to 50 MB.' }); }
-    try { const g = ograf.add(body); console.log(`ograf: added "${g.name}" (${g.id})`); return json(res, 200, { ok: true, graphic: g }); }
+    try { const g = ograf.add(body); console.log(`ograf: added "${g.name}" (${g.id})`); looks.libraryChanged(g.id); return json(res, 200, { ok: true, graphic: g }); }
     catch (e) { return fixed(e); }
   }
   m = /^\/graphic\/([\w.-]+)$/.exec(op);
   if (m && req.method === 'DELETE') {
-    try { ograf.remove(m[1]); console.log(`ograf: deleted ${m[1]}`); return json(res, 200, { ok: true }); } catch (e) { return fixed(e); }
+    try { ograf.remove(m[1]); console.log(`ograf: deleted ${m[1]}`); looks.libraryChanged(m[1]); return json(res, 200, { ok: true }); } catch (e) { return fixed(e); }
   }
-  // actions: play, update, next, step, stop, clear. Details come as JSON or as ?name=value; data fields can be given as ?data.name=value
-  m = /^\/(play|update|next|step|stop|clear)$/.exec(op);
-  if (m && (req.method === 'POST' || req.method === 'PUT')) {
-    const input = {}, data = {};
-    for (const [k, v] of url.searchParams) { if (k.startsWith('data.')) data[k.slice(5)] = v; else input[k] = v; }
-    const raw = await readBody(req, 100000);
-    if (raw.length) { try { Object.assign(input, JSON.parse(raw)); } catch { return json(res, 400, { error: 'The body must be JSON.' }); } }
-    if (Object.keys(data).length) input.data = { ...data, ...(input.data && typeof input.data === 'object' ? input.data : {}) };
-    try { return json(res, 200, ograf.apply(m[1], input)); } catch (e) { return fixed(e); }
+  // overlay looks: GET /looks (every overlay), PUT /looks/<overlay> { graphic, fields, change }, DELETE /looks/<overlay> (back to the classic card)
+  if (req.method === 'GET' && op === '/looks') return json(res, 200, { overlays: looks.all(), graphics: ograf.list() });
+  m = /^\/looks\/(\w+)$/.exec(op);
+  if (m && (req.method === 'PUT' || req.method === 'POST' || req.method === 'DELETE')) {
+    try {
+      if (req.method === 'DELETE') return json(res, 200, { ok: true, overlay: looks.clear(m[1]) });
+      let input; try { input = JSON.parse((await readBody(req, 100000)).toString() || '{}'); } catch { return json(res, 400, { error: 'The body must be JSON.' }); }
+      const o = looks.set(m[1], input); console.log(`look: ${m[1]} uses ${o.graphic}`); return json(res, 200, { ok: true, overlay: o });
+    } catch (e) { return fixed(e); }
   }
   return json(res, 404, { error: 'not found' });
 }
@@ -705,9 +710,10 @@ async function handle(req, res) {
       if (viewers.size >= MAX_VIEWERS) return json(res, 503, { error: 'Too many overlay pages are connected.' });
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
       const role = url.searchParams.get('role');
-      res.role = ['music', 'control', 'rundown', 'chapters', 'ograf'].includes(role) ? role : 'chat';   // control = the control room listening in, not an overlay
-      res.write('retry: 2000\n\n');
+      res.role = ['music', 'control', 'rundown', 'chapters'].includes(role) ? role : 'chat';   // control = the control room listening in, not an overlay
+      res.write(`retry: 2000\n\nevent: hello\ndata: ${JSON.stringify({ build: BOOT })}\n\n`);   // pages reload themselves when the server was updated
       viewers.add(res);
+      if (['chat', 'music', 'rundown', 'chapters'].includes(res.role)) res.write(lookEvent(res.role));   // first how to look, then what to show
       // a Now Playing page says so (&role=music&pid=…&audio=1)
       const pid = res.role === 'music' ? str(url.searchParams.get('pid'), 40).replace(/[^\w-]/g, '') : '';
       if (pid) {
@@ -715,8 +721,7 @@ async function handle(req, res) {
           since: musicPages.get(pid)?.since || Date.now() });   // a reconnecting page keeps its place
         sendMusic();          // everyone learns who plays the sound now
       } else res.write(res.role === 'chat' ? stateEvent() : res.role === 'rundown' ? listEvent('rundown', rundown.view()) : res.role === 'chapters' ? listEvent('chapters', chapters.view())
-        : res.role === 'ograf' ? ografEvent(ograf.view())
-        : musicEvent() + ografEvent(ograf.view()) + listEvent('rundown', rundown.view()) + listEvent('chapters', chapters.view()) + listEvent('chapterTimes', chapterTimes.view()));
+        : musicEvent() + listEvent('rundown', rundown.view()) + listEvent('chapters', chapters.view()) + listEvent('chapterTimes', chapterTimes.view()));
       res.on('close', () => {
         viewers.delete(res);
         if (pid && musicPages.get(pid)?.res === res) { musicPages.delete(pid); sendMusic(); }   // hand the sound to the next page
@@ -744,7 +749,7 @@ async function handle(req, res) {
       catch (e) { if (!e.status) throw e; return json(res, e.status, { error: e.message }); }
     }
     if (req.method === 'GET' && op === '/info') {
-      const roles = { chat: 0, music: 0, rundown: 0, chapters: 0, ograf: 0 };
+      const roles = { chat: 0, music: 0, rundown: 0, chapters: 0 };
       for (const v of viewers) if (v.role in roles) roles[v.role]++;
       return json(res, 200, { ok: true, viewers: overlayCount(), roles, pages: pagesInfo(), message: current });
     }

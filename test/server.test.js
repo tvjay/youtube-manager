@@ -668,40 +668,73 @@ test('graphics: bad packages are refused', async () => {
   assert.deepStrictEqual((await og(s, '/library')).body.graphics, []);
   assert.deepStrictEqual(fs.readdirSync(path.join(s.dir, 'ograf')), []);                                      // nothing half-installed is left
 });
-test('graphics: play, update, steps and stop', async () => {
+test('graphics: the library survives a restart', async () => {
   const s = await start();
   await og(s, '/upload', 'POST', pkg());
-  assert.strictEqual((await og(s, '/play', 'POST', { id: 'nope' })).status, 404);
-  assert.strictEqual((await og(s, '/update', 'POST', { id: 'lt', data: { title: 'x' } })).status, 409);   // not on air yet
-  let v = (await og(s, '/play', 'POST', { id: 'lt', data: { title: 'Sam' } })).body;
-  assert.strictEqual(v.onAir.length, 1);
-  assert.deepStrictEqual(v.onAir[0].data, { title: 'Sam', size: 5 });                                       // defaults fill the rest
-  assert.strictEqual(v.onAir[0].layer, 3); assert.match(v.onAir[0].url, /^\/overlay\/api\/ograf\/files\/lt\/main\.js\?v=\d+$/);
-  v = (await og(s, '/update', 'POST', { id: 'lt', data: { title: 'Alex' } })).body;
-  assert.deepStrictEqual(v.onAir[0].data, { title: 'Alex', size: 5 }); assert.strictEqual(v.onAir[0].dataRev, 1);
-  v = (await og(s, '/next', 'POST', { id: 'lt' })).body; assert.strictEqual(v.onAir[0].step, 1);
-  assert.strictEqual((await og(s, '/next', 'POST', { id: 'lt' })).status, 409);                             // last step
-  assert.strictEqual((await og(s, '/step', 'POST', { id: 'lt', step: 9 })).status, 400);
-  assert.strictEqual((await og(s, '/step', 'POST', { id: 'lt', step: 1 })).body.onAir[0].step, 0);
-  assert.strictEqual((await og(s, '/play?id=lt&data.title=Query', 'POST')).body.onAir[0].data.title, 'Query');   // details on the address
-  assert.strictEqual((await og(s, '/play', 'POST', { id: 'lt', data: [1] })).status, 400);
-  assert.strictEqual((await og(s, '/stop', 'POST', { id: 'lt' })).body.onAir.length, 0);
-  await og(s, '/play', 'POST', { id: 'lt' }); await og(s, '/clear', 'POST');
-  assert.strictEqual((await og(s, '/library')).body.onAir.length, 0);
-});
-test('graphics: the library survives a restart, on-air pages get the state at once', async () => {
-  const s = await start();
-  await og(s, '/upload', 'POST', pkg()); await og(s, '/play', 'POST', { id: 'lt' });
-  const watch = await s.get('/overlay/api/events?role=ograf');
-  const rd = watch.body.getReader(); let text = '';
-  for (let i = 0; i < 5 && !text.includes('event: ograf'); i++) text += new TextDecoder().decode((await rd.read()).value);
-  assert.match(text, /event: ograf\ndata: .*"id":"lt"/); assert.ok(!text.includes('event: state'));
-  await rd.cancel();
-  await og(s, '/stop', 'POST', { id: 'lt' });
   s.child.kill();
   const p = await freePort();
   const again = spawn(process.execPath, [path.join(__dirname, '..', 'overlay-relay', 'server.js')], { env: { ...process.env, PORT: p, STATE_DIRECTORY: s.dir, CONTROL_KEY: CONTROL }, stdio: 'ignore' });
   procs.push(again);
-  let lib; for (let i = 0; i < 100 && !lib; i++) { try { lib = await (await fetch(`http://127.0.0.1:${p}/overlay/api/ograf/library`, { headers: { 'X-Control-Key': CONTROL } })).json(); } catch { await new Promise(r => setTimeout(r, 50)); } }
+  let lib; for (let i = 0; i < 100 && !lib; i++) { try { lib = await (await fetch(`http://127.0.0.1:${p}/overlay/api/ograf/library`, { headers: { 'X-Control-Key': CONTROL } })).json(); } catch { await new Promise(r => setTimeout(r, 100)); } }
   assert.deepStrictEqual(lib.graphics.map(g => g.id), ['lt']);
+});
+
+// ---------------------------------------------------------------- overlay looks (an OGraf graphic instead of the classic card)
+async function firstEvents(s, query, until) {
+  const r = await s.get('/overlay/api/events' + query), reader = r.body.getReader();
+  let text = '';
+  const read = async () => { text += Buffer.from((await reader.read()).value || []).toString(); };
+  const wait = async re => { for (let i = 0; i < 50 && !re.test(text); i++) await read(); return text; };
+  await wait(until);
+  return { text: () => text, wait, close: () => reader.cancel() };
+}
+const lookOf = (text, n = -1) => JSON.parse([...text.matchAll(/event: look\ndata: (.*)\n/g)].at(n)[1]);
+test('looks: need the control key, list every overlay and what it can give a graphic', async () => {
+  const s = await start();
+  assert.strictEqual((await og(s, '/looks', 'GET', undefined, {})).status, 403);
+  assert.strictEqual((await og(s, '/looks/chat', 'PUT', { graphic: 'lt' }, {})).status, 403);
+  const v = (await og(s, '/looks')).body;
+  assert.deepStrictEqual(Object.keys(v.overlays), ['chat', 'music', 'rundown', 'chapters']);
+  assert.ok(v.overlays.chat.sources.some(x => x.id === 'author'));
+  assert.ok(v.overlays.music.sources.some(x => x.id === 'art' && x.type === 'image'));
+  assert.strictEqual(v.overlays.chat.look, null);
+});
+test('looks: link a graphic\'s fields to an overlay, and refuse what does not fit', async () => {
+  const s = await start();
+  await og(s, '/upload', 'POST', pkg());
+  const put = (o, body) => og(s, '/looks/' + o, 'PUT', body);
+  assert.strictEqual((await put('nope', { graphic: 'lt' })).status, 404);
+  assert.strictEqual((await put('chat', { graphic: 'missing' })).status, 404);
+  assert.strictEqual((await put('chat', {})).status, 400);
+  assert.strictEqual((await put('chat', { graphic: 'lt', fields: { other: { source: 'author' } } })).status, 400);   // not a field of the graphic
+  assert.strictEqual((await put('chat', { graphic: 'lt', fields: { title: { source: 'song' } } })).status, 400);    // not a value of the chat overlay
+  assert.strictEqual((await put('chat', { graphic: 'lt', fields: { title: 'author' } })).status, 400);
+  assert.strictEqual((await put('chat', { graphic: 'lt', fields: { title: { text: 'x'.repeat(501) } } })).status, 413);
+  const r = await put('chat', { graphic: 'lt', fields: { title: { source: 'author' }, size: { text: '7' } }, change: 'replay' });
+  assert.strictEqual(r.status, 200);
+  const look = r.body.overlay.look;
+  assert.deepStrictEqual(look.fields, { title: { source: 'author' }, size: { text: '7' } });
+  assert.deepStrictEqual(look.types, { title: 'string', size: 'number' });
+  assert.strictEqual(look.change, 'replay'); assert.match(look.url, /^\/overlay\/api\/ograf\/files\/lt\/main\.js\?v=\d+$/);
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(s.dir, 'looks.json'), 'utf8')).chat.fields.title, { source: 'author' });   // kept on disk
+  assert.strictEqual((await og(s, '/looks/chat', 'DELETE')).body.overlay.look, null);
+});
+test('looks: overlay pages learn their look at once and on every change; other overlays do not', async () => {
+  const s = await start();
+  await og(s, '/upload', 'POST', pkg());
+  const chapters = await firstEvents(s, '?role=chapters', /event: chapters/), rundown = await firstEvents(s, '?role=rundown', /event: rundown/);
+  assert.ok(chapters.text().indexOf('event: look') < chapters.text().indexOf('event: chapters'));   // the look comes before the content
+  assert.strictEqual(lookOf(chapters.text()).look, null);
+  await og(s, '/looks/chapters', 'PUT', { graphic: 'lt', fields: { title: { source: 'title' } } });
+  await chapters.wait(/"look":\{/);
+  const first = lookOf(chapters.text()).look;
+  assert.strictEqual(first.id, 'lt');
+  await og(s, '/upload', 'POST', pkg({ name: 'New version' }));                                   // a new version of the package: pages reload it
+  await chapters.wait(/New version/);
+  assert.notStrictEqual(lookOf(chapters.text()).look.rev, first.rev);
+  await og(s, '/graphic/lt', 'DELETE');                                                           // deleted: back to the classic card
+  await chapters.wait(/"missing":"lt"/);
+  assert.strictEqual(lookOf(chapters.text()).look, null);
+  assert.doesNotMatch(rundown.text(), /"look":\{/);
+  await chapters.close(); await rundown.close();
 });

@@ -68,6 +68,11 @@
   .modal .checks input, .modal .radios input { width: auto; margin: 0; }
   .modal .radios { display: flex; gap: 18px; margin: 6px 0 10px; font-size: 13px; }
   .modal .hint { color: var(--dim); font-size: 11.5px; margin: -10px 0 12px; }
+  .lkrows { display: grid; grid-template-columns: minmax(140px, 34%) 1fr; gap: 8px 14px; align-items: start; margin: 8px 0 14px; }
+  .lkrows .lkname { padding-top: 7px; font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+  .lkrows .lkname .meta { display: block; font-weight: 400; }
+  .modal .lkrows select, .modal .lkrows input { margin: 0; }
+  .modal .lkrows input { margin-top: 6px; }
   @media (max-width: 560px) { .modal .grid2, .modal .checks { grid-template-columns: 1fr; } }
   .btn.ghost { background: transparent; }
   .btn.sm { padding: 5px 10px; font-size: 12.5px; }
@@ -97,10 +102,6 @@
   input[type=number], textarea { font: inherit; font-size: 13px; padding: 7px 10px; border-radius: 7px; border: 1px solid var(--border); background: var(--bg); color: var(--text); }
   .og .ogh { display: flex; gap: 12px; align-items: flex-start; }
   .og .ogh img, .og .ogt { width: 128px; height: 72px; object-fit: cover; border-radius: 6px; background: var(--card2); flex: none; display: grid; place-items: center; color: var(--muted); }
-  .og .ogfields { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px 14px; margin-top: 12px; }
-  .og .ogf label { display: block; font-size: 12.5px; font-weight: 600; margin-bottom: 3px; }
-  .og .ogf input[type=text], .og .ogf input[type=number], .og .ogf select, .og .ogf textarea { width: 100%; box-sizing: border-box; }
-  .og .ogc { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; }
   table { border-collapse: collapse; width: 100%; font-size: 13px; }
   th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--border); vertical-align: middle; }
   th { color: var(--muted); font-weight: 600; font-size: 12px; }
@@ -345,7 +346,7 @@ async function loadMe() {
   renderAuth();
   return S.me;
 }
-function setSignedOut() { rdStop(); ogStop(); S.me = null; S.channel = null; S.broadcasts = null; stopChat(); muStopListening(); renderChan(); renderBanner(); }
+function setSignedOut() { rdStop(); S.me = null; S.channel = null; S.broadcasts = null; stopChat(); muStopListening(); renderChan(); renderBanner(); }
 // Sends the browser to Google (via our server) and back to the page you were on.
 function signIn(reconnect = false) {
   location.href = '/auth/login?return=' + encodeURIComponent('/' + location.hash) + (reconnect ? '&reconnect=1' : '');
@@ -415,7 +416,7 @@ function route() {
   const [name, arg] = (location.hash.replace(/^#\/?/, '') || 'dashboard').split('/');
   document.querySelectorAll('#nav a').forEach(a => a.classList.toggle('on', a.dataset.r === (name === 'broadcast' ? 'broadcasts' : name)));
   if (name !== 'music') muStopListening();
-  if (name !== 'graphics') ogStop();   // the live player feed is only needed on the Music page
+
   if (name !== 'rundown' && name !== 'chapters') rdStop();
   const fn = views[name] || views.dashboard;
   if (!S.me) { signInView(); return; }
@@ -1195,56 +1196,27 @@ views.overlays = async () => {
   const here = pageGuard();
   loading('Overlays');
   let pages = null, err = null;
-  try { pages = (await overlayInfo()).pages; } catch (e) { err = e.message; }
+  try { [pages] = await Promise.all([overlayInfo().then(r => r.pages), lookCall('').catch(() => null)]); } catch (e) { err = e.message; }
   if (!here()) return;
   if (err) { V().innerHTML = `<div class="page"><h1>Overlays</h1><div class="card"><div class="err">${esc(err)}</div></div></div>`; return; }
   const host = `https://${location.host}`;
-  const chat = `${host}/overlay/`, music = `${host}/overlay/music/`, rundown = `${host}/overlay/rundown/`, chapters = `${host}/overlay/chapters/`, ograf = `${host}/overlay/ograf/`;
-  const open = OV.viewers, np = pages?.total || 0, rp = OV.roles?.rundown || 0, cp = OV.roles?.chapters || 0, gp = OV.roles?.ograf || 0, chatPages = Math.max(0, open - np - rp - cp - gp);
+  const chat = `${host}/overlay/`, music = `${host}/overlay/music/`, rundown = `${host}/overlay/rundown/`, chapters = `${host}/overlay/chapters/`;
+  const open = OV.viewers, np = pages?.total || 0, rp = OV.roles?.rundown || 0, cp = OV.roles?.chapters || 0, chatPages = Math.max(0, open - np - rp - cp);
   V().innerHTML = `<div class="page" style="max-width:900px">
     <h1>Overlays</h1>
     <p class="sub">The on-screen graphics are web pages. Add each one to your keyer (or OBS, vMix, TriCaster) as a browser source and the control room drives it.</p>
 
     <div class="card">
       <div class="bar"><span class="pill ${open ? 'ok' : 'warn'}">${open ? open + ' page' + (open === 1 ? '' : 's') + ' connected' : 'No overlay page open'}</span>
-        <span class="meta">${open ? `${chatPages} chat · ${np} Now Playing · ${rp} Rundown · ${cp} Chapters · ${gp} OGraf${pages && np && !pages.sound ? ' <span style="color:var(--amber)">(all graphic-only, so no music will be heard)</span>' : ''}` : 'Nothing is showing the overlays right now.'}</span>
+        <span class="meta">${open ? `${chatPages} chat · ${np} Now Playing · ${rp} Rundown · ${cp} Chapters${pages && np && !pages.sound ? ' <span style="color:var(--amber)">(all graphic-only, so no music will be heard)</span>' : ''}` : 'Nothing is showing the overlays right now.'}</span>
         <button class="btn sm ghost" id="ovRefresh" style="margin-left:auto">Refresh</button></div>
       <dl class="kv" style="margin-top:12px">
         <dt>Size</dt><dd>1920 × 1080 with a transparent background. Both overlays can share one browser source or have one each.</dd>
         <dt>HTTPS</dt><dd>The keyer must trust this server's certificate, or the pages won't load.</dd>
+        <dt>Your own design</dt><dd>Each overlay can use a graphic you designed in <a href="https://ograf.ebu.io" target="_blank" rel="noopener">OGraf</a> instead of its card: press <b>Change look</b> under the overlay, choose or upload the graphic, and link its fields to what the overlay shows. The overlay keeps its address, so the keyer needs no change. Position and size options in the URL then don't apply — the graphic places itself.</dd>
         <dt>After an update</dt><dd>If an overlay looks old or blank after a change here, <b>refresh the browser source</b> on the keyer — it caches the page.</dd>
         <dt>Security</dt><dd>These URLs need no key, so anyone who can reach this server can <i>watch</i> the overlays and download the songs. Changing what's on screen needs a control-room sign-in.</dd>
       </dl>
-    </div>
-
-    <h2>Chat overlay</h2>
-    <div class="card">
-      <p class="note" style="margin-top:0">Shows a chat message on screen. On the chat board (<a href="#/broadcasts">Live broadcasts</a> → Monitor chat), click a message to put it on screen and click it again to take it off. It's a dark card with a red edge; Super Chats get a gold edge and new members a green one.</p>
-      <dl class="kv">
-        <dt>URL</dt><dd>${urlRow(chat, '<button class="btn sm" id="ovTest">Send a test message</button><button class="btn sm" id="ovClear">Clear the screen</button>')}</dd>
-        <dt>Position</dt><dd>Bottom-left, 45 px from the edges. The card is as wide as the message needs, up to the full screen width, and shows up to 4 lines.</dd>
-      </dl>
-      <h3 class="h3">Options <span class="meta">— add to the end of the URL</span></h3>
-      <table>${[
-        ['?pos=bottom-center', 'Where it appears: <b>bottom-left</b> (default), bottom-center, bottom-right, top-left, top-right'],
-        ['?hide=15', 'Take the message off screen by itself after 15 seconds (any number). Default: stays until you clear it or click another'],
-        ['?scale=0.8', 'Make it smaller or larger: 0.8 = 80%, 1.25 = 125%'],
-      ].map(r => optRow(...r)).join('')}</table>
-    </div>
-
-    <h2>Rundown overlay</h2>
-    <div class="card">
-      <p class="note" style="margin-top:0">The show's topics in order, with the live one highlighted. Write the list on the <a href="#/rundown">Rundown</a> page; move through it there or with <a href="#/api">API calls</a>.</p>
-      <dl class="kv">
-        <dt>URL</dt><dd>${urlRow(rundown)}</dd>
-        <dt>Position</dt><dd>Top-left, 45 px from the edges. The card is 720 px wide and shows up to 8 topics.</dd>
-      </dl>
-      <h3 class="h3">Options <span class="meta">— add to the end of the URL</span></h3>
-      <table>${[
-        ['?pos=top-right', 'Where it appears: <b>top-left</b> (default), top-center, top-right, bottom-left, bottom-center, bottom-right'],
-        ['?scale=0.8', 'Make it smaller or larger: 0.8 = 80%, 1.25 = 125%'],
-        ['?max=5', 'Most topics shown at once (default 8). A longer list scrolls to keep the live topic in view'],
-      ].map(r => optRow(...r)).join('')}</table>
     </div>
 
     <h2>Chapters overlay</h2>
@@ -1252,6 +1224,7 @@ views.overlays = async () => {
       <p class="note" style="margin-top:0">A lower third with the current chapter's title, like Now Playing. It stays up until you hide it. Write the chapters on the <a href="#/chapters">Chapters</a> page; show, hide and change them there or with <a href="#/api">API calls</a>.</p>
       <dl class="kv">
         <dt>URL</dt><dd>${urlRow(chapters)}</dd>
+        <dt>Look</dt><dd id="look-chapters"><span class="meta">Loading…</span></dd>
         <dt>Position</dt><dd>Bottom-left, 45 px from the edges, as wide as the title needs (up to 1500 px). Long titles end in “…”.</dd>
       </dl>
       <h3 class="h3">Options <span class="meta">— add to the end of the URL</span></h3>
@@ -1262,18 +1235,19 @@ views.overlays = async () => {
       ].map(r => optRow(...r)).join('')}</table>
     </div>
 
-    <h2>OGraf overlay</h2>
+    <h2>Chat overlay</h2>
     <div class="card">
-      <p class="note" style="margin-top:0">Shows <a href="https://ograf.ebu.io" target="_blank" rel="noopener">OGraf</a> graphics. Upload packages and put them on air on the <a href="#/graphics">Graphics</a> page, or with <a href="#/api">API calls</a>. Everything that is on air shows on this one page, each graphic in its own layer.</p>
+      <p class="note" style="margin-top:0">Shows a chat message on screen. On the chat board (<a href="#/broadcasts">Live broadcasts</a> → Monitor chat), click a message to put it on screen and click it again to take it off. It's a dark card with a red edge; Super Chats get a gold edge and new members a green one.</p>
       <dl class="kv">
-        <dt>URL</dt><dd>${urlRow(ograf)}</dd>
-        <dt>Position</dt><dd>The graphics fill the whole 1920 × 1080 picture and place themselves, as they were designed.</dd>
-        <dt>Security</dt><dd>Each graphic runs in a locked-down frame, so it can't reach the control room. Only upload graphics you trust.</dd>
+        <dt>URL</dt><dd>${urlRow(chat, '<button class="btn sm" id="ovTest">Send a test message</button><button class="btn sm" id="ovClear">Clear the screen</button>')}</dd>
+        <dt>Look</dt><dd id="look-chat"><span class="meta">Loading…</span></dd>
+        <dt>Position</dt><dd>Bottom-left, 45 px from the edges. The card is as wide as the message needs, up to the full screen width, and shows up to 4 lines.</dd>
       </dl>
       <h3 class="h3">Options <span class="meta">— add to the end of the URL</span></h3>
       <table>${[
-        ['?only=lower-third,bug', 'Show only these graphics (by id) — for a browser source of their own'],
-        ['?skip=lower-third', 'Show everything except these graphics'],
+        ['?pos=bottom-center', 'Where it appears: <b>bottom-left</b> (default), bottom-center, bottom-right, top-left, top-right'],
+        ['?hide=15', 'Take the message off screen by itself after 15 seconds (any number). Default: stays until you clear it or click another'],
+        ['?scale=0.8', 'Make it smaller or larger: 0.8 = 80%, 1.25 = 125%'],
       ].map(r => optRow(...r)).join('')}</table>
     </div>
 
@@ -1282,6 +1256,7 @@ views.overlays = async () => {
       <p class="note" style="margin-top:0">Plays the music from the <a href="#/music">Music</a> page and shows the song on screen while it plays. The graphic hides when the music is paused or stopped.</p>
       <dl class="kv">
         <dt>URL</dt><dd>${urlRow(music)}</dd>
+        <dt>Look</dt><dd id="look-music"><span class="meta">Loading…</span></dd>
         <dt>Position</dt><dd>Bottom-left — the same corner as the chat overlay. If a song can be playing while a chat message is on screen, move one of them with <span class="mono">?pos=</span>.</dd>
         <dt>Size</dt><dd>A fixed 875 × 196 card. Long song names shrink to fit on one line.</dd>
         <dt>Sound</dt><dd><b>This page plays the audio</b>, so turn on audio for its browser source in the keyer — or open the page on any computer whose sound goes to your mixer.
@@ -1297,12 +1272,155 @@ views.overlays = async () => {
       ].map(r => optRow(...r)).join('')}</table>
       <p class="note">Options can be combined, e.g. <span class="mono">…?pos=top-left&amp;scale=0.9</span> (the first option starts with <span class="mono">?</span>, the rest with <span class="mono">&amp;</span>).</p>
     </div>
+
+    <h2>Rundown overlay</h2>
+    <div class="card">
+      <p class="note" style="margin-top:0">The show's topics in order, with the live one highlighted. Write the list on the <a href="#/rundown">Rundown</a> page; move through it there or with <a href="#/api">API calls</a>.</p>
+      <dl class="kv">
+        <dt>URL</dt><dd>${urlRow(rundown)}</dd>
+        <dt>Look</dt><dd id="look-rundown"><span class="meta">Loading…</span></dd>
+        <dt>Position</dt><dd>Top-left, 45 px from the edges. The card is 720 px wide and shows up to 8 topics.</dd>
+      </dl>
+      <h3 class="h3">Options <span class="meta">— add to the end of the URL</span></h3>
+      <table>${[
+        ['?pos=top-right', 'Where it appears: <b>top-left</b> (default), top-center, top-right, bottom-left, bottom-center, bottom-right'],
+        ['?scale=0.8', 'Make it smaller or larger: 0.8 = 80%, 1.25 = 125%'],
+        ['?max=5', 'Most topics shown at once (default 8). A longer list scrolls to keep the live topic in view'],
+      ].map(r => optRow(...r)).join('')}</table>
+    </div>
   </div>`;
   V().querySelectorAll('[data-copy]').forEach(b => b.onclick = () => copyText(b, b.dataset.copy, 'Copy failed — select the URL and copy it by hand.'));
   $('#ovTest').onclick = () => sendTestMessage();
   $('#ovClear').onclick = async () => { await clearScreen(); toast('Screen cleared.'); };
   $('#ovRefresh').onclick = () => views.overlays();
+  Object.keys(LOOK_GUESS).forEach(drawLook);
 };
+
+// =====================================================================
+//  Overlay looks — a built-in overlay can use an OGraf graphic instead of its classic card. The overlay's own values
+//  (the message, the song, the chapter…) are linked to the graphic's fields; the overlay page then runs the graphic.
+// =====================================================================
+const LK = { overlays: null, graphics: [] };
+async function lookCall(path, method = 'GET', payload) {
+  const b = await ogCall('/looks' + path, method, payload);
+  if (b.overlays) LK.overlays = b.overlays;
+  if (b.graphics) LK.graphics = b.graphics;
+  return b;
+}
+// field names that usually mean one of the overlay's values, for a first guess at the links
+const LOOK_GUESS = {
+  chat: { author: ['author', 'name', 'username', 'user', 'displayname', 'viewer', 'who', 'title', 'heading', 'line1'], text: ['text', 'message', 'msg', 'body', 'comment', 'content', 'subtitle', 'line2'],
+    avatar: ['avatar', 'picture', 'image', 'photo', 'profile', 'img', 'thumbnail', 'icon'], amount: ['amount', 'price', 'superchat', 'donation'], tag: ['tag', 'event', 'badge'],
+    kind: ['kind', 'type'], member: ['member', 'ismember'], moderator: ['moderator', 'mod', 'ismoderator'] },
+  music: { title: ['title', 'song', 'track', 'songtitle', 'name', 'heading'], artist: ['artist', 'band', 'performer', 'by', 'subtitle'], album: ['album'],
+    art: ['art', 'artwork', 'cover', 'albumart', 'image', 'picture', 'img', 'thumbnail'], duration: ['duration', 'length'], percent: ['percent', 'progresspercent'], position: ['position', 'elapsed'] },
+  rundown: { title: ['title', 'heading', 'header'], currentText: ['currenttext', 'current', 'now', 'live', 'topic', 'currenttopic', 'name'], nextText: ['nexttext', 'next', 'nexttopic', 'upnext'],
+    current: ['number', 'currentnumber', 'index'], count: ['count', 'total'], finished: ['finished', 'done'], topics: ['topics', 'list', 'rows', 'lines'], items: ['items', 'entries'] },
+  chapters: { title: ['title', 'chapter', 'name', 'heading', 'text', 'line1'], number: ['number', 'num', 'index'], count: ['count', 'total'], nextText: ['nexttext', 'next', 'upnext'],
+    label: ['label', 'kicker', 'category', 'eyebrow', 'line2', 'subtitle'] },
+};
+const lkType = p => Array.isArray(p.enum) ? 'string' : p.type || 'string';
+// which of the overlay's values make sense for a field: lists for list fields, the rest for the others
+const lkFits = (src, p) => (lkType(p) === 'array') === (src.type === 'list');
+function lookGuess(key, o, k, p) {
+  const norm = v => String(v || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const names = [norm(k), norm(p.title)].filter(Boolean), fits = o.sources.filter(src => lkFits(src, p));
+  if (lkType(p) === 'array' && key === 'rundown') return p.items?.type === 'object' ? 'items' : 'topics';
+  for (const n of names) { const hit = fits.find(src => norm(src.id) === n); if (hit) return hit.id; }
+  for (const n of names) for (const src of fits) if ((LOOK_GUESS[key][src.id] || []).includes(n)) return src.id;
+  return '';
+}
+function drawLook(key) {
+  const box = $('#look-' + key); if (!box) return;
+  const o = LK.overlays?.[key];
+  if (!o) { box.innerHTML = '<span class="meta">Sign in to choose a look.</span>'; return; }
+  const linked = o.look ? Object.keys(o.look.fields).length : 0, total = o.look ? Object.keys(o.look.types).length : 0;
+  box.innerHTML = (o.look ? `<span class="pill ok">OGraf: ${esc(o.look.name)}</span> <span class="meta">${linked} of ${total} field${total === 1 ? '' : 's'} linked</span>`
+    : o.missing ? `<span class="pill warn">Classic card</span> <span class="meta">the graphic “${esc(o.missing)}” isn't in the library any more</span>`
+    : 'The classic card') + ` <button class="btn sm" style="margin-left:8px">Change look</button>`;
+  box.querySelector('button').onclick = () => lookDialog(key);
+}
+function lookDialog(key) {
+  const o = LK.overlays[key];
+  let chosen = o.graphic && LK.graphics.some(g => g.id === o.graphic) ? o.graphic : '';
+  const drafts = {};   // graphic id -> links being edited, so switching graphics back and forth keeps them
+  return openModal(`<form class="dlg wide" role="dialog" aria-modal="true" style="max-width:720px">
+      <h3>Look of the ${esc(o.name)} overlay</h3>
+      <p>Keep the classic card, or use a graphic you designed in OGraf. Then link each of the graphic's fields to one of the overlay's values. Fields left on “graphic's own” keep what the designer put in.</p>
+      <label class="meta" for="lk-g">Graphic</label>
+      <div class="bar" style="margin:6px 0 4px"><select id="lk-g" style="flex:1;margin:0"></select>
+        <button type="button" class="btn" id="lk-up">Upload a package…</button><input type="file" id="lk-file" accept=".zip,application/zip" hidden></div>
+      <div class="meta" id="lk-upmsg" style="min-height:18px"></div>
+      <div id="lk-body"></div>
+      <div class="err" id="lk-err" style="margin-bottom:10px"></div>
+      <div class="bar" style="justify-content:flex-end"><button type="button" class="btn" data-a="no">Cancel</button>
+        <button type="submit" class="btn primary">Save</button></div></form>`, false, (dlg, done) => {
+    const $o = q => dlg.querySelector(q);
+    const fillSelect = () => {
+      $o('#lk-g').innerHTML = '<option value="">The classic card</option>' + LK.graphics.map(g => `<option value="${esc(g.id)}"${g.id === chosen ? ' selected' : ''}>${esc(g.name)} (${esc(g.id)})</option>`).join('');
+    };
+    // remember what is typed or picked for the graphic on show
+    const keep = () => {
+      if (!chosen) return;
+      const d = drafts[chosen] = { fields: {}, change: $o('[name=lk-change]:checked')?.value || 'update' };
+      dlg.querySelectorAll('[data-k]').forEach(sel => {
+        const k = sel.dataset.k;
+        if (sel.value === '__text') d.fields[k] = { text: dlg.querySelector(`[data-t="${CSS.escape(k)}"]`).value };
+        else if (sel.value) d.fields[k] = { source: sel.value };
+      });
+    };
+    const draw = () => {
+      const body = $o('#lk-body'), g = LK.graphics.find(x => x.id === chosen);
+      if (!g) { body.innerHTML = '<p class="note">The overlay shows its classic card. Its position, size and other URL options apply.</p>'; return; }
+      const props = ogProps(g);
+      const d = drafts[chosen] || (o.graphic === chosen ? { fields: o.fields, change: o.change } : { fields: Object.fromEntries(props.map(([k, p]) => [k, lookGuess(key, o, k, p)]).filter(([, v]) => v).map(([k, v]) => [k, { source: v }])), change: key === 'chat' ? 'replay' : 'update' });
+      const row = ([k, p]) => {
+        const link = d.fields[k] || {}, isText = typeof link.text === 'string', def = p.default === undefined ? '' : typeof p.default === 'object' ? JSON.stringify(p.default) : String(p.default);
+        return `<div class="lkname">${esc(p.title || k)}<span class="meta">${esc(k)} · ${esc(lkType(p))}</span></div>
+          <div><select data-k="${esc(k)}"><option value="">Graphic's own${def ? ': ' + esc(def.length > 40 ? def.slice(0, 40) + '…' : def) : ''}</option>
+            ${o.sources.filter(src => lkFits(src, p)).map(src => `<option value="${src.id}"${link.source === src.id ? ' selected' : ''}${src.hint ? ` title="${esc(src.hint)}"` : ''}>${esc(src.label)}</option>`).join('')}
+            <option value="__text"${isText ? ' selected' : ''}>Text I type…</option></select>
+            <input data-t="${esc(k)}" maxlength="500" value="${esc(isText ? link.text : '')}" placeholder="Fixed text. {${esc(o.sources[0].id)}} puts in a value"${isText ? '' : ' hidden'}></div>`;
+      };
+      body.innerHTML = props.length ? `<label class="meta">Fields</label><div class="lkrows">${props.map(row).join('')}</div>
+        <p class="hint" style="margin-top:-6px">In typed text, these put in a value: ${o.sources.filter(src => src.type !== 'list').map(src => `<span class="mono">{${src.id}}</span> ${esc(src.label.toLowerCase())}`).join(' · ')}</p>`
+        : '<p class="note">This graphic has no fields, so it always shows the same thing. It still comes on and goes off with the overlay.</p>';
+      body.insertAdjacentHTML('beforeend', `<label class="meta">When what's on screen changes</label>
+        <div class="radios"><label><input type="radio" name="lk-change" value="update"${d.change !== 'replay' ? ' checked' : ''}> Change it in place</label>
+          <label><input type="radio" name="lk-change" value="replay"${d.change === 'replay' ? ' checked' : ''}> Take it off and bring it on again</label></div>`);
+      body.querySelectorAll('[data-k]').forEach(sel => sel.onchange = () => {
+        const t = body.querySelector(`[data-t="${CSS.escape(sel.dataset.k)}"]`);
+        t.hidden = sel.value !== '__text'; if (!t.hidden) t.focus();
+      });
+    };
+    fillSelect(); draw();
+    $o('#lk-g').onchange = () => { keep(); chosen = $o('#lk-g').value; draw(); };
+    $o('#lk-up').onclick = () => $o('#lk-file').click();
+    $o('#lk-file').onchange = async () => {
+      const f = $o('#lk-file').files[0]; $o('#lk-file').value = ''; if (!f) return;
+      const msg = $o('#lk-upmsg');
+      try {
+        if (!/\.zip$/i.test(f.name)) throw new Error('Choose the .ograf.zip package.');
+        const r = await xhrUpload('/overlay/api/ograf/upload', 'POST', f, 'application/zip', p => { msg.textContent = `Uploading ${f.name} — ${Math.round(p * 100)}%`; });
+        await lookCall('');
+        keep(); chosen = r.graphic.id; delete drafts[chosen]; fillSelect(); draw();
+        msg.innerHTML = `<span style="color:var(--green)">Added “${esc(r.graphic.name)}”.</span> Check the links below, then save.`;
+      } catch (e) { msg.innerHTML = `<span class="err">${esc(e.message)}</span>`; }
+    };
+    $o('form').onsubmit = async e => {
+      e.preventDefault(); keep();
+      const btn = $o('[type=submit]'); btn.disabled = true; $o('#lk-err').textContent = '';
+      try {
+        if (!chosen) { if (o.graphic) await lookCall('/' + key, 'DELETE'); }
+        else await lookCall('/' + key, 'PUT', { graphic: chosen, ...drafts[chosen] });
+        await lookCall('');
+        Object.keys(LOOK_GUESS).forEach(drawLook);
+        toast(chosen ? `The ${o.name} overlay now uses “${LK.graphics.find(g => g.id === chosen)?.name || chosen}”.` : `The ${o.name} overlay is back to its classic card.`);
+        done(true);
+      } catch (err) { $o('#lk-err').textContent = err.message; btn.disabled = false; }
+    };
+  });
+}
 
 async function sendTestMessage() {
   try {
@@ -1916,76 +2034,26 @@ views.music = async () => {
 };
 
 // =====================================================================
-//  Graphics — OGraf packages (https://ograf.ebu.io): upload them, put them on air, change them, stop them.
-//  They are shown by the OGraf overlay page, which runs each one in a sandboxed frame.
+//  Graphics — OGraf packages (https://ograf.ebu.io): upload them here, then pick one as an overlay's look
+//  (Overlays page → Change look). They are shown by the overlay itself, in a sandboxed frame.
 // =====================================================================
-const OG = { graphics: null, onAir: new Map(), es: null, vals: {}, uploads: [] };
+const OG = { graphics: null, uploads: [] };
 async function ogCall(path, method = 'GET', payload) {
   if (!S.me) throw new AuthError('Sign in first.');
   const { res, body } = await request('/overlay/api/ograf' + path, method, payload);
   if (res.status === 403) throw new Error('The server didn\'t accept your sign-in. Reload the page and sign in again.');
   if (!res.ok) throw new Error(body.error || 'Graphics server error ' + res.status);
   if (body.graphics) OG.graphics = body.graphics;
-  if (body.onAir) OG.onAir = new Map(body.onAir.map(a => [a.id, a]));
   return body;
 }
-function ogListen() {
-  if (OG.es) return;
-  OG.es = new EventSource('/overlay/api/events?role=control');
-  OG.es.addEventListener('ograf', e => { OG.onAir = new Map(JSON.parse(e.data).onAir.map(a => [a.id, a])); drawGraphicsState(); });
-  OG.es.onerror = () => { if (OG.es?.readyState === EventSource.CLOSED) { OG.es = null; setTimeout(() => S.me && location.hash.startsWith('#/graphics') && ogListen(), 5000); } };
-}
-function ogStop() { OG.es?.close(); OG.es = null; }
-
 const ogProps = g => Object.entries(g.schema?.properties || {}).filter(([, p]) => p && typeof p === 'object');
-// one input for one data field of the graphic's schema
-function ogField(g, k, p) {
-  const id = `og-${g.id}-${k}`.replace(/[^\w-]/g, '_'), v = OG.vals[g.id]?.[k] ?? p.default;
-  const label = esc(p.title || k), hint = p.description ? `<div class="meta">${esc(p.description)}</div>` : '';
-  const gdd = String(p.gddType || '');
-  let input;
-  if (Array.isArray(p.enum)) input = `<select id="${id}" data-k="${esc(k)}">${p.enum.map(o => `<option${o === v ? ' selected' : ''}>${esc(o)}</option>`).join('')}</select>`;
-  else if (p.type === 'boolean') return `<label class="ogf ogc"><input type="checkbox" id="${id}" data-k="${esc(k)}" data-t="boolean"${v ? ' checked' : ''}> ${label}${hint}</label>`;
-  else if (p.type === 'number' || p.type === 'integer') input = `<input type="number" id="${id}" data-k="${esc(k)}" data-t="number" value="${esc(v ?? '')}"${p.minimum != null ? ` min="${+p.minimum}"` : ''}${p.maximum != null ? ` max="${+p.maximum}"` : ''}${p.type === 'integer' ? ' step="1"' : ' step="any"'}>`;
-  else if (gdd === 'color-rrggbb' && /^#[0-9a-f]{6}$/i.test(v || '')) input = `<input type="color" id="${id}" data-k="${esc(k)}" value="${esc(v)}">`;
-  else if (gdd === 'multi-line') input = `<textarea id="${id}" data-k="${esc(k)}" rows="3">${esc(v ?? '')}</textarea>`;
-  else if (p.type === 'string' || !p.type) input = `<input type="text" id="${id}" data-k="${esc(k)}" value="${esc(v ?? '')}"${/file-path|image-path/.test(gdd) ? ' placeholder="Address of the file (https://…)"' : ''}>`;
-  else return '';   // lists and nested objects can't be edited here; the API takes them
-  return `<div class="ogf"><label for="${id}">${label}</label>${input}${hint}</div>`;
-}
-function ogValues(card) {
-  const out = {};
-  card.querySelectorAll('[data-k]').forEach(el => {
-    const t = el.dataset.t;
-    if (t === 'boolean') out[el.dataset.k] = el.checked;
-    else if (t === 'number') { if (el.value !== '') out[el.dataset.k] = +el.value; }
-    else out[el.dataset.k] = el.value;
-  });
-  return out;
-}
 function ogCard(g) {
-  const fields = ogProps(g).map(([k, p]) => ogField(g, k, p)).join('');
+  const n = ogProps(g).length;
   return `<div class="card og" data-id="${esc(g.id)}">
     <div class="ogh">${g.thumbnail ? `<img src="${esc(g.thumbnail)}" alt="">` : '<div class="ogt">▭</div>'}
-      <div style="min-width:0;flex:1"><b>${esc(g.name)}</b> <span class="meta">${esc(g.id)}${g.version ? ' · v' + esc(g.version) : ''}${g.stepCount > 1 ? ' · ' + g.stepCount + ' steps' : ''}</span>
-        <span class="ogstate"></span>${g.description ? `<div class="meta" style="margin-top:3px">${esc(g.description)}</div>` : ''}</div>
-      <button class="btn sm ghost danger ogdel" title="Remove this graphic from the library">Delete</button></div>
-    ${fields ? `<div class="ogfields">${fields}</div>` : '<p class="note">This graphic has no fields to fill in.</p>'}
-    <div class="bar" style="margin-top:10px">
-      <button class="btn go ogplay">Play</button>
-      <button class="btn ogupd">Update</button>
-      <button class="btn ogstep">Next step</button>
-      <button class="btn danger ogstop">Stop</button></div></div>`;
-}
-// what's on air changes often: only badges and buttons are redrawn, so half-typed text is never lost
-function drawGraphicsState() {
-  document.querySelectorAll('.card.og').forEach(c => {
-    const g = OG.graphics?.find(x => x.id === c.dataset.id), a = OG.onAir.get(c.dataset.id);
-    c.querySelector('.ogstate').innerHTML = a ? ` <span class="pill live">On air${g?.stepCount > 1 ? ` · step ${a.step + 1} of ${g.stepCount}` : ''}</span>` : '';
-    c.querySelector('.ogplay').hidden = !!a; c.querySelector('.ogupd').hidden = !a; c.querySelector('.ogstop').hidden = !a;
-    const st = c.querySelector('.ogstep'); st.hidden = !a || !(g?.stepCount > 1); st.disabled = !!a && a.step + 1 >= g?.stepCount;
-  });
-  const n = OG.onAir.size, b = $('#ogClear'); if (b) b.hidden = !n;
+      <div style="min-width:0;flex:1"><b>${esc(g.name)}</b> <span class="meta">${esc(g.id)}${g.version ? ' · v' + esc(g.version) : ''} · ${n} field${n === 1 ? '' : 's'}</span>
+        ${g.description ? `<div class="meta" style="margin-top:3px">${esc(g.description)}</div>` : ''}</div>
+      <button class="btn sm ghost danger ogdel" title="Remove this graphic from the library">Delete</button></div></div>`;
 }
 async function uploadGraphics(files) {
   for (const file of files) {
@@ -2008,39 +2076,27 @@ function drawGraphics() {
   const box = $('#ogList'); if (!box) return;
   box.innerHTML = OG.graphics.length ? OG.graphics.map(ogCard).join('') : '<p class="note">No graphics yet. Upload an OGraf package (a <span class="mono">.ograf.zip</span> file) above.</p>';
   box.querySelectorAll('.card.og').forEach(c => {
-    const id = c.dataset.id, send = (action, extra = {}) => {
-      const vals = ogValues(c); OG.vals[id] = vals;
-      return ogCall('/' + action, 'POST', { id, ...extra }).then(drawGraphicsState).catch(e => toast(e.message));
-    };
-    c.querySelector('.ogplay').onclick = () => send('play', { data: ogValues(c) });
-    c.querySelector('.ogupd').onclick = () => send('update', { data: ogValues(c) });
-    c.querySelector('.ogstep').onclick = () => send('next');
-    c.querySelector('.ogstop').onclick = () => send('stop');
+    const id = c.dataset.id;
     c.querySelector('.ogdel').onclick = async () => {
       const g = OG.graphics.find(x => x.id === id);
-      if (!await confirmModal({ title: 'Delete this graphic?', body: `“${esc(g.name)}” will be removed from the library (and taken off screen if it is on air). Upload the package again to bring it back.`, confirmText: 'Delete' })) return;
+      if (!await confirmModal({ title: 'Delete this graphic?', body: `“${esc(g.name)}” will be removed from the library, and any overlay using it goes back to its classic card. Upload the package again to bring it back.`, confirmText: 'Delete' })) return;
       try { await ogCall('/graphic/' + encodeURIComponent(id), 'DELETE'); await ogCall('/library'); drawGraphics(); } catch (e) { toast(e.message); }
     };
   });
-  drawGraphicsState();
 }
 views.graphics = async () => {
   const here = pageGuard();
   loading('Graphics');
   await ogCall('/library');
   if (!here()) return;
-  try { await overlayInfo(); } catch {}
-  if (!here()) return;
-  ogListen();
   V().innerHTML = `<div class="page" style="max-width:980px">
-    <div class="bar" style="justify-content:space-between"><h1>Graphics</h1><button class="btn sm danger" id="ogClear" hidden>Take everything off</button></div>
-    <p class="sub">Graphics made in the <a href="https://ograf.ebu.io" target="_blank" rel="noopener">OGraf</a> format. Upload a package, fill in its fields and put it on air. They appear in the <b>OGraf</b> overlay page — its address is on the <a href="#/overlays">Overlays</a> page.</p>
+    <h1>Graphics</h1>
+    <p class="sub">Graphics made in the <a href="https://ograf.ebu.io" target="_blank" rel="noopener">OGraf</a> format. Upload a package here, then use it as the look of an overlay: press <b>Change look</b> under the overlay on the <a href="#/overlays">Overlays</a> page and link its fields to what the overlay shows.</p>
     <div class="drop" id="ogDrop">Drop OGraf packages here, or <b>click to choose</b> · .ograf.zip · up to 50 MB
       <input type="file" id="ogFiles" accept=".zip,application/zip" multiple hidden></div>
     <div id="ogUploads"></div>
     <div id="ogList"></div>
-    <p class="note">A graphic runs in a locked-down frame on the overlay page: it can't reach the control room, but it can load things from the internet, so only upload graphics you trust.
-      Fields that are lists or nested objects can't be edited here; the <a href="#/api">API</a> accepts them.</p>
+    <p class="note">A graphic runs in a locked-down frame on the overlay page: it can't reach the control room, but it can load things from the internet, so only upload graphics you trust.</p>
   </div>`;
   drawGraphics(); drawGraphicUploads();
   const drop = $('#ogDrop'), input = $('#ogFiles');
@@ -2049,7 +2105,6 @@ views.graphics = async () => {
   drop.ondragover = e => { e.preventDefault(); drop.classList.add('over'); };
   drop.ondragleave = () => drop.classList.remove('over');
   drop.ondrop = e => { e.preventDefault(); drop.classList.remove('over'); uploadGraphics([...e.dataTransfer.files]); };
-  $('#ogClear').onclick = () => ogCall('/clear', 'POST').then(drawGraphicsState).catch(e => toast(e.message));
 };
 
 // =====================================================================
@@ -2149,7 +2204,7 @@ function overlayApiHtml(host) {
     ${apiRows([
       [`curl -sk -X POST ${k} -d '{"author": "Sam", "text": "Hello!"}' ${api}/show`, `Put a chat message on screen, replacing the one showing. It takes ${mono('author')}, ${mono('text')} (up to 600 characters), ${mono('avatar')} (an https address), ${mono('amount')} for a Super Chat, ${mono('tag')}, and ${mono('member')} or ${mono('moderator')} (true or false)`],
       [`curl -sk -X POST ${k} ${api}/clear`, 'Take the chat message off screen'],
-      [`curl -sk ${k} ${api}/info`, `How many overlay pages are connected (${mono('viewers')}, and ${mono('roles')}: chat, music, rundown, chapters, ograf) and the message on screen now`],
+      [`curl -sk ${k} ${api}/info`, `How many overlay pages are connected (${mono('viewers')}, and ${mono('roles')}: chat, music, rundown, chapters) and the message on screen now`],
       [`curl -sk ${api}/health`, 'Answers <span class="mono">{"ok":true}</span> if the server is running. Needs no key'],
       [`curl -sk -N ${api}/events`, `The live feed the overlay pages listen to (Server-Sent Events). Needs no key. Add ${mono('?role=music')}, ${mono('rundown')} or ${mono('chapters')} to get that overlay's feed`],
     ])}
@@ -2159,20 +2214,20 @@ function overlayApiHtml(host) {
 // OGraf graphics.
 function ografApiHtml(host) {
   const api = host + '/overlay/api/ograf', k = '-H "X-Control-Key: $KEY"';
-  const post = (act, body) => `curl -sk -X POST ${k} ${body ? `-d '${body}' ` : ''}${api}/${act}`;
   return `<h2>Graphics (OGraf)</h2>
     <div class="card">
-    <p class="note" style="margin-top:0">Graphics are named by the id in their manifest (read the library to see them). The OGraf overlay page shows whatever is on air. Every call that changes something answers with what is on air now. Manage the library by hand on the <a href="#/graphics">Graphics</a> page.</p>
+    <p class="note" style="margin-top:0">Graphics are named by the id in their manifest (read the library to see them). Manage the library by hand on the <a href="#/graphics">Graphics</a> page.</p>
     ${apiRows([
-      [`curl -sk ${k} ${api}/library`, `The graphics in the library (with the fields each one takes) and the ones on air`],
-      [post('play', '{"id": "lower-third", "data": {"title": "Sam"}}'), `Put a graphic on air. ${mono('data')} holds its fields; any you leave out keep their default. If it is already on air this changes its fields instead. ${mono('"step": 2')} starts it at that step. Fields can also go on the address as ${mono('?data.title=Sam')}`],
-      [post('update', '{"id": "lower-third", "data": {"title": "Alex"}}'), 'Change fields of a graphic that is on air. Fields you leave out stay as they were'],
-      [post('next', '{"id": "lower-third"}'), 'Move a graphic with several steps on to its next step'],
-      [post('step', '{"id": "lower-third", "step": 1}'), 'Go to a step by number (1 is the first)'],
-      [post('stop', '{"id": "lower-third"}'), 'Take a graphic off air (it plays its out animation first)'],
-      [post('clear'), 'Take every graphic off air'],
+      [`curl -sk ${k} ${api}/library`, 'The graphics in the library, with the fields each one takes'],
       [`curl -sk -X POST ${k} -H "Content-Type: application/zip" --data-binary @graphic.ograf.zip ${api}/upload`, 'Add a graphic to the library from its package (.ograf.zip, up to 50 MB). Uploading one with the same id replaces it'],
       [`curl -sk -X DELETE ${k} ${api}/graphic/lower-third`, 'Remove a graphic from the library'],
+    ])}
+    <h3 class="h3">Overlay looks</h3>
+    <p class="note">Give the chat, Now Playing, rundown or chapters overlay a graphic as its look. Overlays are ${mono('chat')}, ${mono('music')}, ${mono('rundown')} and ${mono('chapters')}. A field is linked to one of the overlay's values (${mono('{"source": "author"}')}) or to typed text, where ${mono('{author}')} puts a value in (${mono('{"text": "From {author}"}')}). Fields not listed keep the graphic's own value.</p>
+    ${apiRows([
+      [`curl -sk ${k} ${api}/looks`, 'Every overlay: the values it can give a graphic, and its look now'],
+      [`curl -sk -X PUT ${k} -d '{"graphic": "lower-third", "fields": {"title": {"source": "author"}, "subtitle": {"source": "text"}}, "change": "replay"}' ${api}/looks/chat`, `Use a graphic as the chat overlay's look. ${mono('change')}: ${mono('update')} (default) changes it in place when what's on screen changes, ${mono('replay')} takes it off and brings it on again`],
+      [`curl -sk -X DELETE ${k} ${api}/looks/chat`, 'Back to the classic card'],
     ])}
     </div>`;
 }

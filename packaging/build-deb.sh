@@ -19,6 +19,7 @@ install -Dm644 "$REPO/overlay-relay/chat-stream.js"        "$PKG/usr/lib/youtube
 install -Dm644 "$REPO/overlay-relay/topic-list.js"         "$PKG/usr/lib/youtube-control-room/topic-list.js"
 install -Dm644 "$REPO/overlay-relay/chapter-times.js"      "$PKG/usr/lib/youtube-control-room/chapter-times.js"
 install -Dm644 "$REPO/overlay-relay/ograf.js"              "$PKG/usr/lib/youtube-control-room/ograf.js"
+install -Dm644 "$REPO/overlay-relay/overlay-looks.js"      "$PKG/usr/lib/youtube-control-room/overlay-looks.js"
 install -Dm644 "$REPO/overlay-relay/overlay-relay.service" "$PKG/lib/systemd/system/overlay-relay.service"
 mkdir -p "$PKG/usr/share/youtube-control-room/www"
 cp -r "$REPO/youtube-explorer/." "$PKG/usr/share/youtube-control-room/www/"
