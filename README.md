@@ -18,5 +18,10 @@ To update them, see [docs/TLS.md](docs/TLS.md).
 
 - [Rundown overlay and API](docs/RUNDOWN.md)
 - [Chapters overlay and API](docs/CHAPTERS.md)
+- [OGraf graphics: upload, play, API](docs/OGRAF.md)
 - [Security settings and incident steps](docs/SECURITY.md)
 - Tests: `node --test test/`
+
+## License
+
+GNU General Public License version 3. See [LICENSE](LICENSE).

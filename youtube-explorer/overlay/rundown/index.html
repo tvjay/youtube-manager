@@ -64,6 +64,7 @@
 </head>
 <body>
 <div class="stage" id="stage"><div class="card" id="card"><div class="head" id="head"></div><div class="list" id="list"></div><div class="more" id="more"></div></div></div>
+<script src="/overlay/live.js"></script>
 <script>
 'use strict';
 const q = new URLSearchParams(location.search);
@@ -115,20 +116,7 @@ function render(s) {
   card.classList.toggle('show', s.visible && n > 0);
 }
 
-{
-  const connect = () => {
-    const es = new EventSource('/overlay/api/events?role=rundown');
-    es.addEventListener('rundown', e => render(JSON.parse(e.data)));
-    es.onerror = () => {
-      if (es.readyState === EventSource.CLOSED) {
-        if (!document.querySelector('.setup')) document.body.append(Object.assign(document.createElement('div'), { className: 'setup', textContent: 'Rundown overlay: server unreachable — retrying' }));
-        setTimeout(connect, 5000);
-      }
-    };
-    es.onopen = () => document.querySelector('.setup')?.remove();
-  };
-  connect();
-}
+listen('/overlay/api/events?role=rundown', { rundown: render }, setupNote('Rundown overlay'));
 </script>
 </body>
 </html>

@@ -18,6 +18,7 @@ install -Dm644 "$REPO/overlay-relay/server.js"            "$PKG/usr/lib/youtube-
 install -Dm644 "$REPO/overlay-relay/chat-stream.js"        "$PKG/usr/lib/youtube-control-room/chat-stream.js"
 install -Dm644 "$REPO/overlay-relay/topic-list.js"         "$PKG/usr/lib/youtube-control-room/topic-list.js"
 install -Dm644 "$REPO/overlay-relay/chapter-times.js"      "$PKG/usr/lib/youtube-control-room/chapter-times.js"
+install -Dm644 "$REPO/overlay-relay/ograf.js"              "$PKG/usr/lib/youtube-control-room/ograf.js"
 install -Dm644 "$REPO/overlay-relay/overlay-relay.service" "$PKG/lib/systemd/system/overlay-relay.service"
 mkdir -p "$PKG/usr/share/youtube-control-room/www"
 cp -r "$REPO/youtube-explorer/." "$PKG/usr/share/youtube-control-room/www/"
@@ -36,6 +37,9 @@ install -Dm644 "$REPO/docs/TLS.md"      "$PKG/usr/share/doc/youtube-control-room
 install -Dm644 "$REPO/docs/SECURITY.md" "$PKG/usr/share/doc/youtube-control-room/SECURITY.md"
 install -Dm644 "$REPO/docs/RUNDOWN.md"  "$PKG/usr/share/doc/youtube-control-room/RUNDOWN.md"
 install -Dm644 "$REPO/docs/CHAPTERS.md" "$PKG/usr/share/doc/youtube-control-room/CHAPTERS.md"
+install -Dm644 "$REPO/docs/OGRAF.md"    "$PKG/usr/share/doc/youtube-control-room/OGRAF.md"
+
+install -Dm644 "$REPO/packaging/debian/copyright" "$PKG/usr/share/doc/youtube-control-room/copyright"
 
 # control files
 mkdir -p "$PKG/DEBIAN"

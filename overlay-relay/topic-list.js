@@ -28,10 +28,12 @@ module.exports = function topicList({ file, write, id, onChange, onAir, title = 
       status: i < r.current ? 'done' : i === r.current ? 'current' : 'upcoming' })),
   });
   function changed() {
-    r.rev++; write(file, JSON.stringify(r)); onChange?.(view());
+    r.rev++; write(file, JSON.stringify(r));
+    const v = view();
+    onChange?.(v);
     // onAir: told which topic is on screen after every change (the lower third, while it is up)
     if (onAir && r.visible && r.current >= 0 && r.current < r.topics.length) onAir(r.topics[r.current]);
-    return view();
+    return v;
   }
 
   // A topic is named by its number (1 = first) or by its id.
@@ -78,7 +80,7 @@ module.exports = function topicList({ file, write, id, onChange, onAir, title = 
     prev(input) { r.current = Math.max(r.current - 1, -1); showWith(input); },
     reset() { r.current = -1; },
     // topic 0 = back to the start
-    goto(input) { r.current = +input.topic === 0 && /^0$/.test(String(input.topic)) ? -1 : find(input); showWith(input); },
+    goto(input) { r.current = /^0$/.test(String(input.topic)) ? -1 : find(input); showWith(input); },
     add(input) {
       const t = make(input.text ?? input);
       if (!t) throw fail(400, 'Say what the topic is: "text": "...".');
@@ -115,7 +117,6 @@ module.exports = function topicList({ file, write, id, onChange, onAir, title = 
 
   return {
     view,
-    actions: Object.keys(actions),
     apply(action, input = {}) {
       if (!Object.hasOwn(actions, action)) throw fail(404, 'There is no such rundown action.');
       actions[action](input);

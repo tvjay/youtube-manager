@@ -40,7 +40,7 @@ module.exports = function chatStreams({ token, env = process.env }) {
   const FORGET = 6 * 3600e3;
   const chats = new Map();   // liveChatId -> chat
 
-  const event = (name, data) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`;
+  const event = (name, data, id) => `${id == null ? '' : 'id: ' + id + '\n'}event: ${name}\ndata: ${JSON.stringify(data)}\n\n`;
   const status = c => ({ state: c.state, ready: c.ready, units: c.units, error: c.error });
   function send(c, text) {
     for (const v of c.viewers) {
@@ -58,8 +58,9 @@ module.exports = function chatStreams({ token, env = process.env }) {
     if (o.nextPageToken) c.pageToken = o.nextPageToken;
     const fresh = (o.items || []).filter(m => m.id && !c.ids.has(m.id));
     for (const m of fresh) { c.ids.add(m.id); c.messages.push(m); }
-    while (c.messages.length > KEEP) c.ids.delete(c.messages.shift().id);
-    if (fresh.length) send(c, event('messages', { items: fresh }));
+    c.total += fresh.length;   // numbers the messages; sent as the event id so a reconnect can ask for only what it missed
+    if (c.messages.length > KEEP) for (const m of c.messages.splice(0, c.messages.length - KEEP)) c.ids.delete(m.id);
+    if (fresh.length) send(c, event('messages', { items: fresh }, c.total));
     if (!c.ready) { c.ready = true; send(c, event('status', status(c))); }
     if (o.offlineAt || fresh.some(m => m.snippet?.type === 'chatEndedEvent')) c.over = true;
   }
@@ -119,13 +120,16 @@ module.exports = function chatStreams({ token, env = process.env }) {
     if (!c) {
       // make room by forgetting a chat nobody is watching
       if (chats.size >= MAX_CHATS) { const spare = [...chats.values()].find(x => !x.viewers.size); if (!spare) return false; drop(spare); }
-      c = { id, viewers: new Set(), messages: [], ids: new Set(), pageToken: null, units: 0, state: 'idle', error: '', ready: false, running: null, timer: null };
+      c = { id, viewers: new Set(), messages: [], total: 0, ids: new Set(), pageToken: null, units: 0, state: 'idle', error: '', ready: false, running: null, timer: null };
       chats.set(id, c);
     }
     clearTimeout(c.timer);
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
     res.write('retry: 3000\n\n' + event('hello', { units: c.units }));
-    if (c.messages.length) res.write(event('messages', { items: c.messages }));
+    // a reconnecting browser says how far it got (Last-Event-ID); it gets only the newer messages
+    const lastId = Number.parseInt(res.req?.headers['last-event-id'], 10), missed = c.total - lastId;
+    const replay = lastId >= 0 && missed >= 0 && missed <= c.messages.length ? c.messages.slice(c.messages.length - missed) : c.messages;
+    if (replay.length) res.write(event('messages', { items: replay }, c.total));
     const viewer = { res, alive };
     c.viewers.add(viewer);
     res.on('close', () => {

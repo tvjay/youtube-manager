@@ -53,7 +53,14 @@ module.exports = function chapterTimes({ file, write, topics, lookup, onChange, 
       text: lines.join('\n'), warnings,
     };
   }
-  function changed() { s.rev++; write(file, JSON.stringify(s)); onChange?.(view()); return view(); }
+  function changed() {
+    const live = new Set(topics().map(t => t.id));   // times of chapters that have been removed are forgotten
+    for (const id of Object.keys(s.marks)) if (!live.has(id)) delete s.marks[id];
+    s.rev++; write(file, JSON.stringify(s));
+    const v = view();
+    onChange?.(v);
+    return v;
+  }
 
   async function clock() {
     if (s.show?.source === 'manual') return s.show;
@@ -122,4 +129,3 @@ module.exports = function chapterTimes({ file, write, topics, lookup, onChange, 
     },
   };
 };
-module.exports.fmt = fmt;

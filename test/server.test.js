@@ -250,8 +250,8 @@ test('leftover temporary uploads are removed at start', async () => {
 // ---- live chat streaming
 const fast = { CHAT_STREAM_MIN_GAP_MS: '30', CHAT_STREAM_IDLE_MS: '150', CHAT_STREAM_PING_MS: '50' };
 const upstream = (s, id) => { try { return fs.readFileSync(path.join(s.dir, 'streams'), 'utf8').split('\n').filter(l => l.startsWith(id + ':')).map(l => l.slice(id.length + 1)); } catch { return []; } };
-async function listen(s, cookie, id) {
-  const r = await s.get('/api/chat/stream?liveChatId=' + id, { headers: cookie });
+async function listen(s, cookie, id, extra = {}) {
+  const r = await s.get('/api/chat/stream?liveChatId=' + id, { headers: { ...cookie, ...extra } });
   const events = [], reader = r.body?.getReader(), decoder = new TextDecoder();
   let buf = '', closed = false;
   const done = (async () => {
@@ -259,7 +259,7 @@ async function listen(s, cookie, id) {
       const { value, done } = await reader.read().catch(() => ({ done: true })); if (done) break;
       buf += decoder.decode(value, { stream: true });
       let i; while ((i = buf.indexOf('\n\n')) >= 0) {
-        const m = /^event: (\w+)\ndata: (.*)$/s.exec(buf.slice(0, i)); buf = buf.slice(i + 2);
+        const m = /^(?:id: \d+\n)?event: (\w+)\ndata: (.*)$/s.exec(buf.slice(0, i)); buf = buf.slice(i + 2);
         if (m) events.push({ name: m[1], data: JSON.parse(m[2]) });
       }
     }
@@ -289,6 +289,15 @@ test('chat stream resumes by page token, drops repeats, ends with the chat and r
   await until(() => b.state()?.state === 'ended');
   assert.strictEqual(b.messages().length, 4);
   assert.strictEqual(upstream(s, 'show').length, 3);
+  await a.close(); await b.close();
+});
+test('a reconnecting viewer is sent only the messages it missed', async () => {
+  const { s, me } = await signedIn();
+  const a = await listen(s, me, 'show');
+  await until(() => a.state()?.state === 'ended');
+  const b = await listen(s, me, 'show', { 'Last-Event-ID': '3' });
+  await until(() => b.state()?.state === 'ended');
+  assert.deepStrictEqual(b.messages().map(m => m.id), ['m3']);
   await a.close(); await b.close();
 });
 test('two viewers share one chat stream, and it stops when they leave', async () => {
@@ -587,4 +596,112 @@ test('stream times reach the control room live', async () => {
   await chapters('/goto', 'POST', { topic: 2, show: true });
   while (!/"marks":\[\{/.test(text)) await read();
   await reader.cancel();
+});
+
+// ---------------------------------------------------------------- OGraf graphics
+// a zip file with the given { name: contents } (deflated), or hand-made odd entries
+function makeZip(files, { raw = {} } = {}) {
+  const zlib = require('zlib'), parts = [], central = [];
+  let offset = 0;
+  for (const [name, data0] of Object.entries(files)) {
+    const data = Buffer.from(data0), packed = zlib.deflateRawSync(data), nm = Buffer.from(raw[name] ?? name);
+    const lh = Buffer.alloc(30); lh.writeUInt32LE(0x04034b50, 0); lh.writeUInt16LE(20, 4); lh.writeUInt16LE(8, 8);
+    lh.writeUInt32LE(packed.length, 18); lh.writeUInt32LE(data.length, 22); lh.writeUInt16LE(nm.length, 26);
+    const ch = Buffer.alloc(46); ch.writeUInt32LE(0x02014b50, 0); ch.writeUInt16LE(20, 4); ch.writeUInt16LE(20, 6); ch.writeUInt16LE(8, 10);
+    ch.writeUInt32LE(packed.length, 20); ch.writeUInt32LE(data.length, 24); ch.writeUInt16LE(nm.length, 28); ch.writeUInt32LE(offset, 42);
+    parts.push(lh, nm, packed); central.push(ch, nm); offset += 30 + nm.length + packed.length;
+  }
+  const cd = Buffer.concat(central), end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(Object.keys(files).length, 8); end.writeUInt16LE(Object.keys(files).length, 10);
+  end.writeUInt32LE(cd.length, 12); end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...parts, cd, end]);
+}
+const MANIFEST = { id: 'lt', name: 'Lower third', main: 'main.js', version: '1.0.0', stepCount: 2, v_layer: 3,
+  schema: { type: 'object', properties: { title: { type: 'string', default: 'Name' }, size: { type: 'number', default: 5 } } } };
+const pkg = (extra = {}, folder = '') => makeZip({ [folder + 'lt.ograf.json']: JSON.stringify({ ...MANIFEST, ...extra }), [folder + 'main.js']: 'export default class extends HTMLElement {}', [folder + 'img/a.png']: 'png' });
+async function og(s, p, method = 'GET', body, headers = { 'X-Control-Key': CONTROL }) {
+  const r = await s.get('/overlay/api/ograf' + p, { method, headers, body: body === undefined ? undefined : Buffer.isBuffer(body) ? body : JSON.stringify(body) });
+  return { status: r.status, body: await r.json().catch(() => ({})), headers: r.headers };
+}
+test('graphics need the control key, but their files are open to the overlay page', async () => {
+  const s = await start();
+  assert.strictEqual((await og(s, '/library', 'GET', undefined, {})).status, 403);
+  assert.strictEqual((await og(s, '/upload', 'POST', pkg(), {})).status, 403);
+  assert.strictEqual((await og(s, '/upload', 'POST', pkg())).status, 200);
+  const f = await s.get('/overlay/api/ograf/files/lt/main.js');
+  assert.strictEqual(f.status, 200); assert.match(f.headers.get('content-type'), /javascript/);
+  assert.strictEqual(f.headers.get('access-control-allow-origin'), '*');
+  assert.match(f.headers.get('content-security-policy'), /sandbox/);
+  assert.strictEqual((await s.get('/overlay/api/ograf/files/lt/img/a.png')).status, 200);
+  assert.strictEqual((await s.get('/overlay/api/ograf/files/lt/..%2F..%2Fstate.json')).status, 404);
+  assert.strictEqual((await s.get('/overlay/api/ograf/files/lt/meta.json')).status, 404);   // the bookkeeping file is not part of the package
+});
+test('graphics: upload, list, replace, delete', async () => {
+  const s = await start();
+  const up = await og(s, '/upload', 'POST', pkg());
+  assert.strictEqual(up.body.graphic.id, 'lt'); assert.strictEqual(up.body.graphic.stepCount, 2);
+  assert.strictEqual((await og(s, '/upload', 'POST', pkg({ name: 'Renamed' }, 'folder/'))).status, 200);   // a package inside a folder works too
+  const lib = (await og(s, '/library')).body;
+  assert.strictEqual(lib.graphics.length, 1); assert.strictEqual(lib.graphics[0].name, 'Renamed');
+  assert.strictEqual((await s.get('/overlay/api/ograf/files/lt/main.js')).status, 200);
+  assert.strictEqual((await og(s, '/graphic/lt', 'DELETE')).status, 200);
+  assert.strictEqual((await og(s, '/graphic/lt', 'DELETE')).status, 404);
+  assert.strictEqual((await s.get('/overlay/api/ograf/files/lt/main.js')).status, 404);
+});
+test('graphics: the sample package from OGraf Studio loads', async () => {
+  const sample = path.join(__dirname, '..', 'ograf', 'now-playing.ograf.zip');
+  if (!fs.existsSync(sample)) return;
+  const s = await start();
+  const r = await og(s, '/upload', 'POST', fs.readFileSync(sample));
+  assert.strictEqual(r.status, 200); assert.strictEqual(r.body.graphic.id, 'now-playing-rt');
+  assert.ok(r.body.graphic.thumbnail); assert.strictEqual((await s.get(r.body.graphic.thumbnail)).status, 200);
+});
+test('graphics: bad packages are refused', async () => {
+  const s = await start();
+  const bad = async (buf, status = 415) => assert.strictEqual((await og(s, '/upload', 'POST', buf)).status, status);
+  await bad(Buffer.from('not a zip at all, just text'));
+  await bad(makeZip({ 'main.js': 'x' }));                                                                   // no manifest
+  await bad(pkg({ id: '../evil' }));                                                                          // unsafe id
+  await bad(pkg({ main: 'nope.js' }));                                                                        // main file missing
+  await bad(pkg({ main: '../main.js' }));
+  await bad(makeZip({ 'lt.ograf.json': JSON.stringify(MANIFEST), 'main.js': 'x', 'ok.js': 'x' }, { raw: { 'ok.js': '../../escape.js' } }));   // a way out of the folder
+  assert.deepStrictEqual((await og(s, '/library')).body.graphics, []);
+  assert.deepStrictEqual(fs.readdirSync(path.join(s.dir, 'ograf')), []);                                      // nothing half-installed is left
+});
+test('graphics: play, update, steps and stop', async () => {
+  const s = await start();
+  await og(s, '/upload', 'POST', pkg());
+  assert.strictEqual((await og(s, '/play', 'POST', { id: 'nope' })).status, 404);
+  assert.strictEqual((await og(s, '/update', 'POST', { id: 'lt', data: { title: 'x' } })).status, 409);   // not on air yet
+  let v = (await og(s, '/play', 'POST', { id: 'lt', data: { title: 'Sam' } })).body;
+  assert.strictEqual(v.onAir.length, 1);
+  assert.deepStrictEqual(v.onAir[0].data, { title: 'Sam', size: 5 });                                       // defaults fill the rest
+  assert.strictEqual(v.onAir[0].layer, 3); assert.match(v.onAir[0].url, /^\/overlay\/api\/ograf\/files\/lt\/main\.js\?v=\d+$/);
+  v = (await og(s, '/update', 'POST', { id: 'lt', data: { title: 'Alex' } })).body;
+  assert.deepStrictEqual(v.onAir[0].data, { title: 'Alex', size: 5 }); assert.strictEqual(v.onAir[0].dataRev, 1);
+  v = (await og(s, '/next', 'POST', { id: 'lt' })).body; assert.strictEqual(v.onAir[0].step, 1);
+  assert.strictEqual((await og(s, '/next', 'POST', { id: 'lt' })).status, 409);                             // last step
+  assert.strictEqual((await og(s, '/step', 'POST', { id: 'lt', step: 9 })).status, 400);
+  assert.strictEqual((await og(s, '/step', 'POST', { id: 'lt', step: 1 })).body.onAir[0].step, 0);
+  assert.strictEqual((await og(s, '/play?id=lt&data.title=Query', 'POST')).body.onAir[0].data.title, 'Query');   // details on the address
+  assert.strictEqual((await og(s, '/play', 'POST', { id: 'lt', data: [1] })).status, 400);
+  assert.strictEqual((await og(s, '/stop', 'POST', { id: 'lt' })).body.onAir.length, 0);
+  await og(s, '/play', 'POST', { id: 'lt' }); await og(s, '/clear', 'POST');
+  assert.strictEqual((await og(s, '/library')).body.onAir.length, 0);
+});
+test('graphics: the library survives a restart, on-air pages get the state at once', async () => {
+  const s = await start();
+  await og(s, '/upload', 'POST', pkg()); await og(s, '/play', 'POST', { id: 'lt' });
+  const watch = await s.get('/overlay/api/events?role=ograf');
+  const rd = watch.body.getReader(); let text = '';
+  for (let i = 0; i < 5 && !text.includes('event: ograf'); i++) text += new TextDecoder().decode((await rd.read()).value);
+  assert.match(text, /event: ograf\ndata: .*"id":"lt"/); assert.ok(!text.includes('event: state'));
+  await rd.cancel();
+  await og(s, '/stop', 'POST', { id: 'lt' });
+  s.child.kill();
+  const p = await freePort();
+  const again = spawn(process.execPath, [path.join(__dirname, '..', 'overlay-relay', 'server.js')], { env: { ...process.env, PORT: p, STATE_DIRECTORY: s.dir, CONTROL_KEY: CONTROL }, stdio: 'ignore' });
+  procs.push(again);
+  let lib; for (let i = 0; i < 100 && !lib; i++) { try { lib = await (await fetch(`http://127.0.0.1:${p}/overlay/api/ograf/library`, { headers: { 'X-Control-Key': CONTROL } })).json(); } catch { await new Promise(r => setTimeout(r, 50)); } }
+  assert.deepStrictEqual(lib.graphics.map(g => g.id), ['lt']);
 });

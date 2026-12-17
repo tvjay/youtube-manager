@@ -67,6 +67,7 @@
 </head>
 <body>
 <div class="stage" id="stage"><div class="card" id="card"></div></div>
+<script src="/overlay/live.js"></script>
 <script>
 'use strict';
 const q = new URLSearchParams(location.search);
@@ -116,26 +117,13 @@ function show(m) {
 }
 function hide() { clearTimeout(hideTimer); clearTimeout(swapTimer); card.classList.remove('show'); }
 
-{
-  const connect = () => {
-    const es = new EventSource('/overlay/api/events');
-    es.addEventListener('state', e => {
-      const { message } = JSON.parse(e.data);
-      if (!message) { lastShownAt = null; hide(); }
-      // shownAt changes on every click, so re-clicking the same message replays it; reconnects don't
-      else if (message.shownAt !== lastShownAt) { lastShownAt = message.shownAt; show(message); }
-    });
-    es.onerror = () => {
-      // an error answer closes the stream for good; show a hint once and retry
-      if (es.readyState === EventSource.CLOSED) {
-        if (!document.querySelector('.setup')) document.body.append(el('div', 'setup', 'Overlay: server unreachable — retrying'));
-        setTimeout(connect, 5000);
-      }
-    };
-    es.onopen = () => document.querySelector('.setup')?.remove();
-  };
-  connect();
-}
+listen('/overlay/api/events', {
+  state: ({ message }) => {
+    if (!message) { lastShownAt = null; hide(); }
+    // shownAt changes on every click, so re-clicking the same message replays it; reconnects don't
+    else if (message.shownAt !== lastShownAt) { lastShownAt = message.shownAt; show(message); }
+  },
+}, setupNote('Overlay'));
 </script>
 </body>
 </html>

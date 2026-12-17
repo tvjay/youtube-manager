@@ -8,6 +8,7 @@
 //  /api/yta/*     Proxy to the YouTube Analytics API v2.
 //  /overlay/api/* Chat overlay relay (Server-Sent Events to OBS/vMix/keyer pages).
 //  /overlay/api/music/*  Music library + shared player for the Now Playing overlay.
+//  /overlay/api/ograf/*  OGraf graphics: upload packages (.ograf.zip), put them on air, change them, stop them.
 //
 // No dependencies (Node 20+). Listens on 127.0.0.1 only; nginx terminates TLS.
 //
@@ -37,6 +38,7 @@ const { pipeline } = require('stream');
 const chatStreams = require('./chat-stream');
 const makeList = require('./topic-list');
 const makeChapterTimes = require('./chapter-times');
+const makeOgraf = require('./ograf');
 
 const PORT = +process.env.PORT || 3100;
 const CLIENT_ID = process.env.GOOGLE_CLIENT_ID || '';
@@ -249,9 +251,53 @@ async function liveBroadcastStart() {
 chapterTimes = makeChapterTimes({ file: path.join(STATE_DIR, 'chapter-times.json'), write: writeAtomic, topics: () => chapters.view().topics,
   lookup: liveBroadcastStart, cacheMs: process.env.CHAPTER_START_CACHE_MS ? +process.env.CHAPTER_START_CACHE_MS : 20e3, onChange: v => send(listEvent('chapterTimes', v), 'control') });
 const LISTS = { '/rundown': rundown, '/chapters': chapters };
+// OGraf graphics: a library of uploaded packages, and the ones on air
+const ografEvent = v => `event: ograf\ndata: ${JSON.stringify({ ...v, serverNow: Date.now() })}\n\n`;
+const ograf = makeOgraf({ dir: path.join(STATE_DIR, 'ograf'), write: writeAtomic, onChange: v => send(ografEvent(v), 'ograf', 'control') });
 const stateEvent = () => `id: ${seq}\nevent: state\ndata: ${JSON.stringify({ seq, message: current })}\n\n`;
 function broadcastOverlay() { seq++; send(stateEvent(), 'chat'); }
 setInterval(() => send(': ping\n\n'), 25000);
+
+// ---------------------------------------------------------------- OGraf graphics
+const MAX_OGRAF = 50 * 1048576;
+async function handleOgraf(req, res, url, op, isControl) {
+  // ---- open to overlay pages: a package's files. Each is sandboxed in case someone opens it directly, and may be read by the
+  // overlay page's sandboxed frame (which has no origin of its own).
+  let m = /^\/files\/([\w.-]+)\/(.+)$/.exec(op);
+  if (m && ['GET', 'HEAD'].includes(req.method)) {
+    let rel; try { rel = decodeURIComponent(m[2]); } catch { return json(res, 400, { error: 'bad address' }); }
+    const f = ograf.file(m[1], rel);
+    if (!f) return json(res, 404, { error: 'not found' });
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    res.setHeader('Content-Security-Policy', 'sandbox allow-scripts');
+    return sendFile(req, res, f.path, f.type);
+  }
+  if (!isControl) return json(res, 403, { error: 'Sign in to the control room first.' });
+  const fixed = e => { if (!e.status) throw e; return json(res, e.status, { error: e.message }); };
+  if (req.method === 'GET' && op === '/library') return json(res, 200, { graphics: ograf.list(), ...ograf.view() });
+  if (req.method === 'POST' && op === '/upload') {
+    let body;
+    try { body = await readBody(req, MAX_OGRAF); } catch { return json(res, 413, { error: 'Packages can be up to 50 MB.' }); }
+    try { const g = ograf.add(body); console.log(`ograf: added "${g.name}" (${g.id})`); return json(res, 200, { ok: true, graphic: g }); }
+    catch (e) { return fixed(e); }
+  }
+  m = /^\/graphic\/([\w.-]+)$/.exec(op);
+  if (m && req.method === 'DELETE') {
+    try { ograf.remove(m[1]); console.log(`ograf: deleted ${m[1]}`); return json(res, 200, { ok: true }); } catch (e) { return fixed(e); }
+  }
+  // actions: play, update, next, step, stop, clear. Details come as JSON or as ?name=value; data fields can be given as ?data.name=value
+  m = /^\/(play|update|next|step|stop|clear)$/.exec(op);
+  if (m && (req.method === 'POST' || req.method === 'PUT')) {
+    const input = {}, data = {};
+    for (const [k, v] of url.searchParams) { if (k.startsWith('data.')) data[k.slice(5)] = v; else input[k] = v; }
+    const raw = await readBody(req, 100000);
+    if (raw.length) { try { Object.assign(input, JSON.parse(raw)); } catch { return json(res, 400, { error: 'The body must be JSON.' }); } }
+    if (Object.keys(data).length) input.data = { ...data, ...(input.data && typeof input.data === 'object' ? input.data : {}) };
+    try { return json(res, 200, ograf.apply(m[1], input)); } catch (e) { return fixed(e); }
+  }
+  return json(res, 404, { error: 'not found' });
+}
 
 // ---------------------------------------------------------------- music player
 // Songs live in STATE_DIR/music (<id>.audio + <id>.art) with library.json describing them.
@@ -662,7 +708,7 @@ async function handle(req, res) {
       if (viewers.size >= MAX_VIEWERS) return json(res, 503, { error: 'Too many overlay pages are connected.' });
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
       const role = url.searchParams.get('role');
-      res.role = ['music', 'control', 'rundown', 'chapters'].includes(role) ? role : 'chat';   // control = the control room listening in, not an overlay
+      res.role = ['music', 'control', 'rundown', 'chapters', 'ograf'].includes(role) ? role : 'chat';   // control = the control room listening in, not an overlay
       res.write('retry: 2000\n\n');
       viewers.add(res);
       // a Now Playing page says so (&role=music&pid=…&audio=1)
@@ -672,7 +718,8 @@ async function handle(req, res) {
           since: musicPages.get(pid)?.since || Date.now() });   // a reconnecting page keeps its place
         sendMusic();          // everyone learns who plays the sound now
       } else res.write(res.role === 'chat' ? stateEvent() : res.role === 'rundown' ? listEvent('rundown', rundown.view()) : res.role === 'chapters' ? listEvent('chapters', chapters.view())
-        : musicEvent() + listEvent('rundown', rundown.view()) + listEvent('chapters', chapters.view()) + listEvent('chapterTimes', chapterTimes.view()));
+        : res.role === 'ograf' ? ografEvent(ograf.view())
+        : musicEvent() + ografEvent(ograf.view()) + listEvent('rundown', rundown.view()) + listEvent('chapters', chapters.view()) + listEvent('chapterTimes', chapterTimes.view()));
       res.on('close', () => {
         viewers.delete(res);
         if (pid && musicPages.get(pid)?.res === res) { musicPages.delete(pid); sendMusic(); }   // hand the sound to the next page
@@ -683,6 +730,7 @@ async function handle(req, res) {
     if (req.method !== 'GET' && isControl) res.on('finish', () =>
       console.log(`audit: ${s?.email || 'control-key'} ${req.method} overlay${op} -> ${res.statusCode}`));
     if (op.startsWith('/music/')) return handleMusic(req, res, url, op.slice('/music'.length), isControl);
+    if (op.startsWith('/ograf/')) return handleOgraf(req, res, url, op.slice('/ograf'.length), isControl);
     if (!isControl) return json(res, 403, { error: 'Sign in to the control room first.' });
     // the chapters' stream times are a list of their own under /chapters/times
     const times = op === '/chapters/times' || op.startsWith('/chapters/times/');
@@ -699,9 +747,9 @@ async function handle(req, res) {
       catch (e) { if (!e.status) throw e; return json(res, e.status, { error: e.message }); }
     }
     if (req.method === 'GET' && op === '/info') {
-      const roles = { chat: 0, music: 0, rundown: 0, chapters: 0 };
+      const roles = { chat: 0, music: 0, rundown: 0, chapters: 0, ograf: 0 };
       for (const v of viewers) if (v.role in roles) roles[v.role]++;
-      return json(res, 200, { ok: true, viewers: overlayCount(), roles, message: current });
+      return json(res, 200, { ok: true, viewers: overlayCount(), roles, pages: pagesInfo(), message: current });
     }
     if (req.method === 'POST' && op === '/show') {
       const b = await readBody(req, 16384);
