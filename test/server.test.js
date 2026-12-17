@@ -23,7 +23,7 @@ globalThis.fetch = async (url, opts = {}) => {
       require('fs').appendFileSync(process.env.STATE_DIRECTORY + '/refreshes', 'x');
       await new Promise(r => setTimeout(r, 150));
     }
-    return reply(200, { access_token: code, refresh_token: 'r-' + code, scope: 'https://www.googleapis.com/auth/youtube.force-ssl https://www.googleapis.com/auth/yt-analytics.readonly',
+    return reply(200, { access_token: code, refresh_token: 'r-' + code, scope: 'https://www.googleapis.com/auth/youtube.force-ssl',
       id_token: 'x.' + Buffer.from(JSON.stringify({ email: code + '@example.test' })).toString('base64url') + '.x' });
   }
   if (u.startsWith('https://www.googleapis.com/youtube/v3/channels')) {

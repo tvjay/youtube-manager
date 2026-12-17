@@ -105,10 +105,6 @@
   th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--border); vertical-align: middle; }
   th { color: var(--muted); font-weight: 600; font-size: 12px; }
   td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
-  .hbar { height: 6px; border-radius: 3px; background: var(--blue); min-width: 2px; }
-  .cols { display: flex; align-items: flex-end; gap: 3px; height: 120px; padding-top: 8px; }
-  .cols div { flex: 1; background: var(--blue); border-radius: 3px 3px 0 0; min-height: 2px; position: relative; }
-  .cols div:hover { background: #60a5fa; }
   .check { display: grid; grid-template-columns: 22px 1fr; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--border); }
   .check:last-child { border-bottom: 0; }
   .check .ic { font-weight: 800; text-align: center; }
@@ -215,7 +211,6 @@
       <div class="sec">After a stream</div>
       <a href="#/library" data-r="library">Library</a>
       <a href="#/comments" data-r="comments">Comments</a>
-      <a href="#/analytics" data-r="analytics">Analytics</a>
       <div class="sec">Setup</div>
       <a href="#/api" data-r="api">API</a>
       <a href="#/settings" data-r="settings">Settings</a>
@@ -233,7 +228,6 @@
 // =====================================================================
 // All YouTube calls go through our server, which holds the channel's long-lived token.
 const DATA = '/api/yt/';
-const ANALYTICS = '/api/yta/reports';
 const CHAT_COST = 5;
 
 const store = {
@@ -265,7 +259,6 @@ const num = n => n == null ? '—' : Number(n).toLocaleString();
 const compact = n => n == null ? '—' : Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 }).format(n);
 const fmtDate = d => d ? new Date(d).toLocaleString(undefined, { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : '—';
 const fmtTime = d => d ? new Date(d).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }) : '—';
-const isoDaysAgo = n => new Date(Date.now() - n * 864e5).toISOString().slice(0, 10);
 const thumb = sn => sn?.thumbnails?.medium?.url || sn?.thumbnails?.high?.url || sn?.thumbnails?.default?.url || '';
 const hms = ms => { if (ms < 0 || !isFinite(ms)) return ''; const s = Math.floor(ms / 1000);
   return `${Math.floor(s / 3600)}:${String(Math.floor(s / 60) % 60).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`; };
@@ -460,12 +453,6 @@ views.dashboard = async () => {
   const here = pageGuard();
   loading('Dashboard');
   const [ch, bcs] = await Promise.all([getChannel(), getBroadcasts().catch(() => [])]);
-  let an = null;
-  try {
-    const r = await api(ANALYTICS, { ids: 'channel==MINE', startDate: isoDaysAgo(28), endDate: isoDaysAgo(1),
-      metrics: 'views,estimatedMinutesWatched,subscribersGained,subscribersLost,likes,comments' }, 0);
-    an = Object.fromEntries(r.columnHeaders.map((c, i) => [c.name, r.rows?.[0]?.[i] ?? 0]));
-  } catch {}
   const live = bcs.filter(isLive), next = bcs.find(isUpcoming);
   const st = ch?.statistics || {};
   if (!here()) return;
@@ -481,14 +468,6 @@ views.dashboard = async () => {
       <div class="tile"><div class="l">Total views</div><div class="v">${compact(st.viewCount)}</div></div>
       <div class="tile"><div class="l">Videos</div><div class="v">${num(st.videoCount)}</div></div>
     </div>
-    <h2>Last 28 days</h2>
-    ${an ? `<div class="tiles">
-      <div class="tile"><div class="l">Views</div><div class="v">${compact(an.views)}</div></div>
-      <div class="tile"><div class="l">Watch time (hours)</div><div class="v">${compact(Math.round(an.estimatedMinutesWatched / 60))}</div></div>
-      <div class="tile"><div class="l">Net subscribers</div><div class="v">${(an.subscribersGained - an.subscribersLost >= 0 ? '+' : '') + num(an.subscribersGained - an.subscribersLost)}</div></div>
-      <div class="tile"><div class="l">Likes · comments</div><div class="v">${compact(an.likes)} · ${compact(an.comments)}</div></div>
-    </div><p class="note"><a href="#/analytics">More analytics →</a></p>`
-    : '<div class="card note">Analytics unavailable. Enable the <b>YouTube Analytics API</b> in Google Cloud to see these numbers.</div>'}
     <h2>Account</h2>
     <div class="card" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
       <div><div id="who" class="muted">Signed out</div><div id="quota" class="note">Quota used: 0 units</div></div>
@@ -1667,52 +1646,6 @@ views.comments = async () => {
 };
 
 // =====================================================================
-//  Analytics
-// =====================================================================
-let anDays = 28;
-views.analytics = async () => {
-  const here = pageGuard();
-  loading('Analytics');
-  const q = (extra) => api(ANALYTICS, { ids: 'channel==MINE', startDate: isoDaysAgo(anDays), endDate: isoDaysAgo(1), ...extra }, 0);
-  const rows = r => (r.rows || []).map(row => Object.fromEntries(r.columnHeaders.map((c, i) => [c.name, row[i]])));
-  const [daily, top, traffic, geo] = await Promise.all([
-    q({ dimensions: 'day', sort: 'day', metrics: 'views,estimatedMinutesWatched,subscribersGained,subscribersLost' }),
-    q({ dimensions: 'video', sort: '-views', maxResults: 10, metrics: 'views,estimatedMinutesWatched,averageViewDuration' }),
-    q({ dimensions: 'insightTrafficSourceType', sort: '-views', metrics: 'views' }),
-    q({ dimensions: 'country', sort: '-views', maxResults: 10, metrics: 'views' }),
-  ]);
-  const d = rows(daily), t = rows(top), tr = rows(traffic), g = rows(geo);
-  const titles = {};
-  if (t.length) { const v = await api('videos', { part: 'snippet', id: t.map(x => x.video).join(',') }); (v.items || []).forEach(x => titles[x.id] = x.snippet.title); }
-  if (!here()) return;
-  const sum = k => d.reduce((a, x) => a + (x[k] || 0), 0);
-  const maxV = Math.max(1, ...d.map(x => x.views));
-  const bars = (list, label, key = 'views') => { const mx = Math.max(1, ...list.map(x => x[key])); return `<table><tbody>${list.map(x =>
-    `<tr><td style="width:40%">${label(x)}</td><td><div class="hbar" style="width:${(x[key] / mx * 100).toFixed(1)}%"></div></td><td class="n" style="width:80px">${num(x[key])}</td></tr>`).join('')}</tbody></table>`; };
-  const pretty = s => String(s).toLowerCase().replace(/_/g, ' ').replace(/^\w/, c => c.toUpperCase());
-  V().innerHTML = `<div class="page">
-    <div class="bar" style="justify-content:space-between"><h1>Analytics</h1>
-      <select id="days">${[7, 28, 90, 365].map(n => `<option value="${n}" ${n === anDays ? 'selected' : ''}>Last ${n} days</option>`).join('')}</select></div>
-    <p class="sub">From the YouTube Analytics API. Recent days can take 48 hours to fill in.</p>
-    <div class="tiles">
-      <div class="tile"><div class="l">Views</div><div class="v">${compact(sum('views'))}</div></div>
-      <div class="tile"><div class="l">Watch time (hours)</div><div class="v">${compact(Math.round(sum('estimatedMinutesWatched') / 60))}</div></div>
-      <div class="tile"><div class="l">Subscribers gained</div><div class="v">+${num(sum('subscribersGained'))}</div></div>
-      <div class="tile"><div class="l">Subscribers lost</div><div class="v">−${num(sum('subscribersLost'))}</div></div>
-    </div>
-    <div class="card"><b>Views per day</b>
-      <div class="cols">${d.map(x => `<div style="height:${(x.views / maxV * 100).toFixed(1)}%" title="${esc(x.day)}: ${num(x.views)} views"></div>`).join('')}</div>
-      <div class="bar meta" style="justify-content:space-between;margin-top:4px"><span>${esc(d[0]?.day || '')}</span><span>${esc(d.at(-1)?.day || '')}</span></div></div>
-    <div class="card"><b>Top videos</b>${t.length ? `<table style="margin-top:6px"><thead><tr><th>Video</th><th class="n">Views</th><th class="n">Watch hrs</th><th class="n">Avg view</th></tr></thead><tbody>
-      ${t.map(x => `<tr><td><a href="https://www.youtube.com/watch?v=${esc(x.video)}" target="_blank" rel="noopener" style="color:inherit">${esc(titles[x.video] || x.video)}</a></td>
-        <td class="n">${num(x.views)}</td><td class="n">${num(Math.round(x.estimatedMinutesWatched / 60))}</td><td class="n">${isoDur('PT' + Math.round(x.averageViewDuration) + 'S')}</td></tr>`).join('')}</tbody></table>` : '<div class="note">No data.</div>'}</div>
-    <div class="card"><b>Traffic sources</b>${tr.length ? bars(tr, x => esc(pretty(x.insightTrafficSourceType))) : '<div class="note">No data.</div>'}</div>
-    <div class="card"><b>Top countries</b>${g.length ? bars(g, x => esc(x.country)) : '<div class="note">No data.</div>'}</div>
-  </div>`;
-  $('#days').onchange = e => { anDays = +e.target.value; views.analytics().catch(showError); };
-};
-
-// =====================================================================
 //  Music — upload songs and play them out through the Now Playing overlay.
 //  The server holds the player; every overlay page plays the audio and shows the graphic.
 // =====================================================================
@@ -2498,9 +2431,10 @@ function showWelcome() {
       <p>This app manages your YouTube channel through Google's YouTube APIs, so Google has to be set up once. It takes about 10 minutes, and you only do it on the first install.</p>
       <ol style="padding-left:20px;margin:0 0 6px;color:var(--text)">
         ${li(`<b>Make a Google Cloud project.</b> Open <span class="mono">console.cloud.google.com</span>, sign in with the Google account that manages the channel, and create a new project.`)}
-        ${li(`<b>Turn on two APIs.</b> In <i>APIs &amp; Services → Library</i>, enable <b>YouTube Data API v3</b> and <b>YouTube Analytics API</b>. (Without the second one the Dashboard and Analytics pages stay empty.)`)}
-        ${li(`<b>Set up the consent screen.</b> In <i>APIs &amp; Services → OAuth consent screen</i>, choose <b>External</b> and fill in the app name and your email. Add these two scopes: <span class="mono">…/auth/youtube.force-ssl</span> and <span class="mono">…/auth/yt-analytics.readonly</span>. Add your own Google account as a <b>test user</b>.
-          <br><span class="meta">Then use <b>Publish app</b> to move it out of “Testing”. A testing app's Google connection expires after 7 days, which would sign the server out between shows. Google will warn that the app is unverified when you sign in; for an app only you use, that's expected: choose Advanced → continue.</span>`)}
+        ${li(`<b>Turn on the YouTube API.</b> In <i>APIs &amp; Services → Library</i>, enable <b>YouTube Data API v3</b>.`)}
+        ${li(`<b>Fill in the branding.</b> In <i>Google Auth Platform → Branding</i> (older consoles: <i>APIs &amp; Services → OAuth consent screen</i>), enter the <b>app name</b>, a <b>user support email</b> and a <b>developer contact email</b>, then <b>Save</b>. Google also asks for three <b>App domain</b> links: the <b>application home page</b>, <b>privacy policy</b> and <b>terms of service</b>. Each must be on a domain you list under <b>Authorized domains</b> (for example <span class="mono">example.com</span>). Use this server's address for the home page; for a private app the other two can be any page on that domain. Leave the logo empty. Under <i>Audience</i> choose <b>External</b>.`)}
+        ${li(`<b>Publish the app.</b> Google will not let you publish until the branding is saved. Then, under <i>Audience</i>, find <b>Publishing status: Testing</b> and press <b>Publish app → Confirm</b>; it should read “In production”.
+          <br><span class="meta">Do not skip this: a testing app's Google connection expires after 7 days, which would sign the server out between shows. Google will warn that the app is unverified when you sign in; for an app only you use, that's expected: choose Advanced → continue.</span>`)}
         ${li(`<b>Make the sign-in key.</b> In <i>APIs &amp; Services → Credentials</i>, choose <i>Create credentials → OAuth client ID → Web application</i>. Under <b>Authorized redirect URIs</b> add:
           <div class="bar" style="margin:6px 0 2px"><span class="mono" style="word-break:break-all">${esc(cb)}</span><button class="btn sm" id="wlCopy">Copy</button></div>
           <span class="meta">Google only accepts a public domain here (or localhost). If this server is on a private name like <span class="mono">.lan</span>, use a public name that points to it and set <span class="mono">CALLBACK_URL</span> to it on the server.</span>`)}

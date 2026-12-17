@@ -5,7 +5,6 @@
 //                 Anyone who signs in with a Google account that manages the connected
 //                 channel gets a 30-day session cookie.
 //  /api/yt/*      Proxy to the YouTube Data API v3, using the channel's token.
-//  /api/yta/*     Proxy to the YouTube Analytics API v2.
 //  /overlay/api/* Chat overlay relay (Server-Sent Events to OBS/vMix/keyer pages).
 //  /overlay/api/music/*  Music library + shared player for the Now Playing overlay.
 //  /overlay/api/ograf/*  OGraf graphics: upload packages (.ograf.zip), put them on air, change them, stop them.
@@ -63,15 +62,13 @@ const PROXY_ALLOW = {
     POST: ['liveBroadcasts', 'liveBroadcasts/bind', 'liveBroadcasts/transition', 'liveStreams'],
     DELETE: ['liveBroadcasts', 'liveStreams'],
   },
-  yta: { GET: ['reports'] },
   ytu: { POST: ['thumbnails/set'] },
 };
 const ALLOWED_CHANNEL_ID = (process.env.ALLOWED_CHANNEL_ID || '').trim();
 const MAX_LIBRARY = (+process.env.MAX_LIBRARY_MB || 4096) * 1024 * 1024;
 const MAX_PENDING = 500, MAX_VIEWERS = 100;
 const SCOPES = ['openid', 'email',
-  'https://www.googleapis.com/auth/youtube.force-ssl',
-  'https://www.googleapis.com/auth/yt-analytics.readonly'];
+  'https://www.googleapis.com/auth/youtube.force-ssl'];
 
 if (!CLIENT_ID || !CLIENT_SECRET) console.warn('GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET not set — sign-in is disabled until they are.');
 
@@ -185,7 +182,7 @@ async function refreshToken() {
     client_id: CLIENT_ID, client_secret: CLIENT_SECRET, grant_type: 'refresh_token', refresh_token: stored });
   if (state.channel !== channel) throw gone();   // disconnected or reconnected while we waited
   if (r.status !== 200) {
-    if (r.body.error === 'invalid_grant') { channel.broken = true; save(); }
+    if (r.body.error === 'invalid_grant' || r.body.error === 'unauthorized_client') { channel.broken = true; save(); }
     throw Object.assign(new Error('Google refused to refresh the channel token: ' + (r.body.error_description || r.body.error || r.status)), { code: 'refresh_failed' });
   }
   access = { token: r.body.access_token, exp: Date.now() + (r.body.expires_in || 3600) * 1000 };
@@ -656,15 +653,15 @@ async function handle(req, res) {
   }
 
   // ---------- YouTube API proxy
-  //   /api/yt/*  → YouTube Data API     /api/yta/* → YouTube Analytics     /api/ytu/* → YouTube uploads (thumbnails)
-  const m = /^\/api\/(yt|yta|ytu)\/([A-Za-z\/]+)$/.exec(p);
+  //   /api/yt/*  → YouTube Data API     /api/ytu/* → YouTube uploads (thumbnails)
+  const m = /^\/api\/(yt|ytu)\/([A-Za-z\/]+)$/.exec(p);
   if (m) {
     const s = sessionOf(req);
     if (!s) return json(res, 401, { error: { message: 'Sign in first.', errors: [{ reason: 'signedOut' }] } });
     if (req.method !== 'GET' && !fromOurSite(req)) return json(res, 403, { error: { message: 'Bad origin.' } });
     if (!PROXY_ALLOW[m[1]][req.method]?.includes(m[2])) return json(res, 403, { error: { message: 'The control room doesn\'t use that YouTube call.', errors: [{ reason: 'notAllowed' }] } });
     if (req.method === 'DELETE' && !isAdmin(s.email)) return json(res, 403, { error: { message: 'Only the control room owner can delete.', errors: [{ reason: 'ownerOnly' }] } });
-    const bases = { yt: 'https://www.googleapis.com/youtube/v3/', yta: 'https://youtubeanalytics.googleapis.com/v2/', ytu: 'https://www.googleapis.com/upload/youtube/v3/' };
+    const bases = { yt: 'https://www.googleapis.com/youtube/v3/', ytu: 'https://www.googleapis.com/upload/youtube/v3/' };
     const target = bases[m[1]] + m[2] + url.search;
     const body = req.method === 'POST' ? await readBody(req, m[1] === 'ytu' ? 2.5 * 1024 * 1024 : 65536) : undefined;
     const type = m[1] === 'ytu' ? (/^image\/(jpeg|png)$/.test(req.headers['content-type'] || '') ? req.headers['content-type'] : null) : 'application/json';
