@@ -12,7 +12,7 @@ const CONTROL = 'control-test-key-0000';
 const dirs = [], procs = [];
 after(() => { procs.forEach(p => p.kill()); dirs.forEach(d => fs.rmSync(d, { recursive: true, force: true })); });
 
-// Replaces fetch inside the server: the sign-in "code" is the channel ID that Google reports
+// Replaces fetch inside the server: the sign-in "code" is the channel ID that Google reports ("ID~2" is a second code for it)
 const FAKE = `
 const real = fetch;
 globalThis.fetch = async (url, opts = {}) => {
@@ -27,7 +27,7 @@ globalThis.fetch = async (url, opts = {}) => {
       id_token: 'x.' + Buffer.from(JSON.stringify({ email: code + '@example.test' })).toString('base64url') + '.x' });
   }
   if (u.startsWith('https://www.googleapis.com/youtube/v3/channels')) {
-    const id = opts.headers.Authorization.slice(7); return reply(200, { items: [{ id, snippet: { title: id } }] });
+    const id = opts.headers.Authorization.slice(7).split('~')[0]; return reply(200, { items: [{ id, snippet: { title: id } }] });
   }
   if (u.startsWith('https://www.googleapis.com/youtube/v3/liveChat/messages/stream')) {
     const q = new URL(u).searchParams, id = q.get('liveChatId'), page = q.get('pageToken') || '';
@@ -172,6 +172,30 @@ test('waiting sign-ins are capped', async () => {
   const first = new URL((await s.get('/auth/login')).headers.get('location')).searchParams.get('state');
   for (let i = 0; i < 500; i++) await s.get('/auth/login');
   assert.strictEqual((await s.get(`/auth/callback?state=${first}&code=UCowner`)).status, 400);
+});
+
+test('a callback the browser asks for twice still signs in', async () => {
+  const s = await start({ state: connected() });
+  const login = await s.get('/auth/login');
+  const st = new URL(login.headers.get('location')).searchParams.get('state'), bind = login.headers.getSetCookie()[0].split(';')[0];
+  const callback = (code = 'UCowner') => s.get(`/auth/callback?state=${st}&code=${code}`);
+  const finish = async (r, cookie = bind) => { const u = new URL(r.headers.get('location')); return s.get(u.pathname + u.search, { headers: cookie ? { Cookie: cookie } : {} }); };
+  const [a, b] = await Promise.all([callback(), callback()]);   // at the same moment
+  assert.deepStrictEqual([a.status, b.status], [302, 302]);
+  const first = await finish(a);
+  assert.strictEqual(first.status, 302);
+  // the browser keeps its binding cookie, so a repeat that arrives after the first one finished works too
+  const kept = first.headers.getSetCookie().find(c => c.startsWith('oauth_'));
+  assert.strictEqual(kept.split(';')[0], bind); assert.match(kept, /Max-Age=60/);
+  const again = await finish(await callback());
+  assert.strictEqual(again.status, 302);
+  const sid = again.headers.getSetCookie().find(c => c.startsWith('sid=')).split(';')[0];
+  assert.strictEqual((await s.get('/auth/me', { headers: { Cookie: sid } })).status, 200);
+  assert.strictEqual((await finish(b, '')).status, 400);         // another browser gets nothing from a repeat
+  const second = await finish(await callback('UCowner~2'));      // Google sent a new code for the same sign-in
+  assert.strictEqual(second.status, 302); assert.ok(second.headers.getSetCookie().some(c => c.startsWith('sid=')));
+  assert.strictEqual((await callback('UCother')).status, 403);   // a code for another channel is still refused
+  assert.strictEqual((await callback('UCowner~4')).status, 400); // and only a few codes are tried
 });
 
 test('a sign-in can only be finished by the browser that started it, and PKCE is used', async () => {

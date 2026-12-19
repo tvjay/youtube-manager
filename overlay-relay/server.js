@@ -153,7 +153,7 @@ function page(res, code, title, html) {
   res.end(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title>
 <body style="margin:0;background:#0d0f12;color:#e7e9ee;font:15px/1.5 system-ui,sans-serif;display:flex;min-height:100vh;align-items:center;justify-content:center">
 <div style="max-width:520px;padding:28px;background:#16191e;border:1px solid #262b33;border-radius:12px"><h2 style="margin-top:0">${esc(title)}</h2>${html}
-<p><a style="color:#3b82f6" href="/">Back to the control room</a></p></div></body>`);
+<p><a style="color:#3b82f6" href="${PUBLIC_URL}/">Back to the control room</a></p></div></body>`);
 }
 // Too much is refused but still read (and thrown away), so the answer saying so reaches the sender.
 function readBody(req, limit = 65536) {
@@ -538,6 +538,49 @@ async function handleMusic(req, res, url, op, isControl) {
   return json(res, 404, { error: 'not found' });
 }
 
+// ---------------------------------------------------------------- finishing a sign-in
+const REPEAT_MS = 60e3;   // how long a finished sign-in still answers a repeated callback
+const MAX_CODES = 3;      // how many of Google's codes one sign-in may try
+// Trades Google's code for tokens and checks the channel. Returns { email, channelId }, { page: [status, title, html] } or { redirect }.
+async function completeSignIn(saved, code) {
+  const tok = await postForm('https://oauth2.googleapis.com/token', { code,
+    client_id: CLIENT_ID, client_secret: CLIENT_SECRET, redirect_uri: REDIRECT_URI, grant_type: 'authorization_code', code_verifier: saved.verifier });
+  if (tok.status !== 200) return { page: [400, 'Sign-in failed', `<p>Google said: ${esc(tok.body.error_description || tok.body.error || tok.status)}</p>`] };
+  const t = tok.body, granted = (t.scope || '').split(' ');
+  if (!SCOPES.slice(2).every(s => granted.includes(s)))
+    return { page: [400, 'More permission needed', '<p>Please sign in again and leave <b>all</b> the YouTube permission boxes ticked — the control room needs them to manage broadcasts and chat.</p>' + againLink('?reconnect=1')] };
+  let email = '';
+  try { email = JSON.parse(Buffer.from(t.id_token.split('.')[1], 'base64url').toString()).email || ''; } catch {}  // came straight from Google over TLS
+  const ch = await timed('https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true', { headers: { Authorization: 'Bearer ' + t.access_token } })
+    .then(r => r.json()).catch(() => ({}));
+  const c = ch.items?.[0];
+  if (!c) return { page: [403, 'No YouTube channel on that account', `<p>${esc(email)} doesn't have a YouTube channel. Sign in again and pick the account — or Brand Account — that owns your channel.</p>${againLink()}`] };
+
+  // Only the approved channel gets in, even when nothing is connected or the stored token has stopped working
+  const allowed = allowedChannel();
+  if (!allowed) {
+    console.warn(`sign-in refused: no channel approved yet (${email}, channel ${c.id})`);
+    return { page: [403, 'Channel not approved yet', `<p>To let <b>${esc(c.snippet.title)}</b> use this control room, add this line to <code>/etc/overlay-relay.env</code> on the server:</p><p><code>ALLOWED_CHANNEL_ID=${esc(c.id)}</code></p><p>Then run <code>systemctl restart overlay-relay</code> and sign in again.</p>`] };
+  }
+  if (c.id !== allowed) {
+    console.warn(`sign-in refused: ${email} (channel ${c.id}) is not the approved channel`);
+    return { page: [403, 'Not allowed', `<p><b>${esc(email)}</b> signed in as <b>${esc(c.snippet.title)}</b>, which isn't the channel this control room manages.</p>${againLink()}`] };
+  }
+  if (state.ownerId && state.ownerId !== allowed) state.adminEmail = '';   // switched channels: new owner
+  state.ownerId = allowed;
+  if (!state.channel || state.channel.broken || state.channel.id !== c.id || saved.reconnect) {
+    const refreshToken = t.refresh_token || (state.channel?.id === c.id ? getToken(state.channel) : null);
+    if (!refreshToken) return { redirect: saved.home + '/auth/login?reconnect=1' };
+    state.channel = { id: c.id, title: c.snippet.title, thumb: c.snippet.thumbnails?.default?.url || '',
+      connectedBy: email, connectedAt: Date.now(), lastRefresh: Date.now(), broken: false };
+    setToken(state.channel, refreshToken);
+    access = { token: t.access_token, exp: Date.now() + (t.expires_in || 3600) * 1000 };
+  }
+  if (!state.adminEmail) state.adminEmail = email;   // no owner on record yet
+  save();
+  return { email, channelId: c.id };
+}
+
 // ---------------------------------------------------------------- routes
 async function handle(req, res) {
   const url = new URL(req.url, PUBLIC_URL);
@@ -576,53 +619,31 @@ async function handle(req, res) {
     state.sessions[hashSid(sid)] = { email: h.email, channelId: h.channelId, expires: Date.now() + SESSION_MS, seen: Date.now() };
     save();
     console.log(`sign-in: ${h.email} (${state.channel.title})`);
-    res.writeHead(302, { Location: h.ret || '/', 'Set-Cookie': [cookie(bindName(h.nonce), '', { path: '/auth', sameSite: 'Lax', maxAge: 0 }),
+    // the binding cookie stays for as long as the callback may be repeated (below)
+    res.writeHead(302, { Location: h.ret || '/', 'Set-Cookie': [cookie(bindName(h.nonce), h.nonce, { path: '/auth', sameSite: 'Lax', maxAge: REPEAT_MS / 1000 }),
       cookie('sid', sid, { maxAge: SESSION_MS / 1000 })] });
     return res.end();
   }
 
   if (p === '/auth/callback' && req.method === 'GET') {
-    const st = url.searchParams.get('state') || '', saved = pending.get(st) || {};
-    pending.delete(st);
-    if (url.searchParams.get('error')) return page(res, 400, 'Sign-in cancelled', `<p>Google said: ${esc(url.searchParams.get('error'))}</p>`);
-    if (!saved.ret || saved.expires < Date.now()) return page(res, 400, 'Sign-in expired', '<p>Please start the sign-in again.</p>');
-    const tok = await postForm('https://oauth2.googleapis.com/token', { code: url.searchParams.get('code') || '',
-      client_id: CLIENT_ID, client_secret: CLIENT_SECRET, redirect_uri: REDIRECT_URI, grant_type: 'authorization_code', code_verifier: saved.verifier });
-    if (tok.status !== 200) return page(res, 400, 'Sign-in failed', `<p>Google said: ${esc(tok.body.error_description || tok.body.error || tok.status)}</p>`);
-    const t = tok.body, granted = (t.scope || '').split(' ');
-    if (!SCOPES.slice(2).every(s => granted.includes(s)))
-      return page(res, 400, 'More permission needed', '<p>Please sign in again and leave <b>all</b> the YouTube permission boxes ticked — the control room needs them to manage broadcasts and chat.</p>' + againLink('?reconnect=1'));
-    let email = '';
-    try { email = JSON.parse(Buffer.from(t.id_token.split('.')[1], 'base64url').toString()).email || ''; } catch {}  // came straight from Google over TLS
-    const ch = await timed('https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true', { headers: { Authorization: 'Bearer ' + t.access_token } })
-      .then(r => r.json()).catch(() => ({}));
-    const c = ch.items?.[0];
-    if (!c) return page(res, 403, 'No YouTube channel on that account', `<p>${esc(email)} doesn't have a YouTube channel. Sign in again and pick the account — or Brand Account — that owns your channel.</p>${againLink()}`);
-
-    // Only the approved channel gets in, even when nothing is connected or the stored token has stopped working
-    const allowed = allowedChannel();
-    if (!allowed) {
-      console.warn(`sign-in refused: no channel approved yet (${email}, channel ${c.id})`);
-      return page(res, 403, 'Channel not approved yet', `<p>To let <b>${esc(c.snippet.title)}</b> use this control room, add this line to <code>/etc/overlay-relay.env</code> on the server:</p><p><code>ALLOWED_CHANNEL_ID=${esc(c.id)}</code></p><p>Then run <code>systemctl restart overlay-relay</code> and sign in again.</p>`);
+    const st = url.searchParams.get('state') || '', code = url.searchParams.get('code') || '', saved = pending.get(st);
+    if (url.searchParams.get('error')) { pending.delete(st); return page(res, 400, 'Sign-in cancelled', `<p>Google said: ${esc(url.searchParams.get('error'))}</p>`); }
+    const known = saved?.results?.get(code);
+    if (!saved || saved.expires < Date.now() || (!known && saved.results?.size >= MAX_CODES)) {
+      // says what was wrong, never the values: they are one-time secrets
+      console.warn(`sign-in callback refused: state ${!st ? 'missing' : !saved ? 'unknown' : saved.expires < Date.now() ? 'expired' : 'known'}, code ${!code ? 'missing' : known ? 'same' : 'new'}, tries ${saved?.results?.size || 0}, waiting ${pending.size}`);
+      return page(res, 400, 'Sign-in expired', '<p>Please start the sign-in again.</p>');
     }
-    if (c.id !== allowed) {
-      console.warn(`sign-in refused: ${email} (channel ${c.id}) is not the approved channel`);
-      return page(res, 403, 'Not allowed', `<p><b>${esc(email)}</b> signed in as <b>${esc(c.snippet.title)}</b>, which isn't the channel this control room manages.</p>${againLink()}`);
-    }
-    if (state.ownerId && state.ownerId !== allowed) state.adminEmail = '';   // switched channels: new owner
-    state.ownerId = allowed;
-    if (!state.channel || state.channel.broken || state.channel.id !== c.id || saved.reconnect) {
-      const refreshToken = t.refresh_token || (state.channel?.id === c.id ? getToken(state.channel) : null);
-      if (!refreshToken) { res.writeHead(302, { Location: saved.home + '/auth/login?reconnect=1' }); return res.end(); }
-      state.channel = { id: c.id, title: c.snippet.title, thumb: c.snippet.thumbnails?.default?.url || '',
-        connectedBy: email, connectedAt: Date.now(), lastRefresh: Date.now(), broken: false };
-      setToken(state.channel, refreshToken);
-      access = { token: t.access_token, exp: Date.now() + (t.expires_in || 3600) * 1000 };
-    }
-    if (!state.adminEmail) state.adminEmail = email;   // no owner on record yet
-    save();
+    // Google sometimes sends the browser here twice, usually with a second code, and the first answer is dropped. Each code
+    // is traded once (Google checks it belongs to this sign-in: PKCE) and a repeat of it gets the same outcome;
+    // /auth/finish still needs the cookie of the browser that started it.
+    if (!saved.results) { saved.results = new Map(); saved.expires = Date.now() + REPEAT_MS; }
+    if (!known) saved.results.set(code, completeSignIn(saved, code));
+    const r = await saved.results.get(code);
+    if (r.page) return page(res, ...r.page);
+    if (r.redirect) { res.writeHead(302, { Location: r.redirect }); return res.end(); }
     // back to the name the sign-in started on, with a one-time code (good for 60 s)
-    const h = rand(32); handoffs.set(h, { email, channelId: c.id, nonce: saved.nonce, ret: saved.ret, expires: Date.now() + 60e3 });
+    const h = rand(32); handoffs.set(h, { email: r.email, channelId: r.channelId, nonce: saved.nonce, ret: saved.ret, expires: Date.now() + 60e3 });
     res.writeHead(302, { Location: saved.home + '/auth/finish?h=' + h });
     return res.end();
   }
