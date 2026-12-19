@@ -51,14 +51,14 @@ globalThis.fetch = async (url, opts = {}) => {
 
 // a port nothing else is using right now (fixed numbers collided with servers from earlier runs)
 const freePort = () => new Promise(resolve => { const s = require('net').createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); }); });
-async function start({ state, env = {} } = {}) {
+async function start({ state, env = {}, stdio = 'ignore' } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ycr-test-')); dirs.push(dir);
   if (state) fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify(state));
   fs.writeFileSync(path.join(dir, 'fake.js'), FAKE);
   const p = await freePort(), base = `http://127.0.0.1:${p}`;
   const child = spawn(process.execPath, ['--require', path.join(dir, 'fake.js'), path.join(__dirname, '..', 'overlay-relay', 'server.js')], {
     env: { ...process.env, PORT: p, STATE_DIRECTORY: dir, CONTROL_KEY: CONTROL, GOOGLE_CLIENT_ID: 'id', GOOGLE_CLIENT_SECRET: 'secret',
-      PUBLIC_URL: base, CALLBACK_URL: base, ALLOWED_CHANNEL_ID: '', MAX_LIBRARY_MB: '', ...env }, stdio: 'ignore' });
+      PUBLIC_URL: base, CALLBACK_URL: base, ALLOWED_CHANNEL_ID: '', MAX_LIBRARY_MB: '', ...env }, stdio });
   procs.push(child);
   for (let i = 0; i < 100; i++) { try { await fetch(base + '/overlay/api/health'); break; } catch { await new Promise(r => setTimeout(r, 50)); } }
   const get = (u, opts = {}) => fetch(base + u, { redirect: 'manual', ...opts });
@@ -133,7 +133,7 @@ test('errors do not leak internal detail', async () => {
   const bad = await s.get('/auth/me', { headers: { Cookie: 'sid=%' } });
   assert.strictEqual(bad.status, 401);
   const crash = await s.get('/overlay/api/show', { method: 'POST', headers: { 'X-Control-Key': CONTROL }, body: '{nope' });
-  assert.strictEqual(crash.status, 500); assert.doesNotMatch(await crash.text(), /JSON|nope/);
+  assert.strictEqual(crash.status, 400); assert.doesNotMatch(await crash.text(), /nope|position|Unexpected/);
   const me = await s.signIn('UCowner');
   const up = await s.get('/api/yt/videos', { headers: me.cookie });
   assert.ok([200, 502].includes(up.status)); assert.doesNotMatch(await up.text(), /secret-internal-detail/);
@@ -787,4 +787,110 @@ test('looks: overlay pages learn their look at once and on every change; other o
   assert.strictEqual(lookOf(chapters.text()).look, null);
   assert.doesNotMatch(rundown.text(), /"look":\{/);
   await chapters.close(); await rundown.close();
+});
+
+// ---------------------------------------------------------------- audit fixes, 2026-12-19
+test('after signing in, only a page of ours can come next', async () => {
+  const s = await start({ state: connected() });
+  for (const [ret, want] of [['/#/music', '/#/music'], ['//evil.test/x', '/'], ['/\\evil.test/x', '/'], ['/\t/evil.test/x', '/'], ['/.//evil.test/x', '/'], ['https://evil.test/', '/'], ['javascript:alert(1)', '/']]) {
+    const login = await s.get('/auth/login?return=' + encodeURIComponent(ret)), bind = login.headers.getSetCookie()[0].split(';')[0];
+    const u = new URL((await s.get('/auth/callback?code=UCowner&state=' + new URL(login.headers.get('location')).searchParams.get('state'))).headers.get('location'));
+    assert.strictEqual((await s.get(u.pathname + u.search, { headers: { Cookie: bind } })).headers.get('location'), want, ret);
+  }
+});
+
+test('the owner sees who is signed in and can end one sign-in; others sign in for a shorter time', async () => {
+  const s = await start({ state: connected(), env: { ADMIN_EMAILS: 'ucowner@example.test', SESSION_DAYS: '30' } });
+  const owner = await s.signIn('UCowner'), other = await s.signIn('UCowner~2');
+  const days = async c => ((await (await s.get('/auth/me', { headers: c })).json()).expires - Date.now()) / 864e5;
+  assert.ok(await days(owner.cookie) > 29); assert.ok(await days(other.cookie) < 7.01);
+  assert.strictEqual((await s.get('/auth/sessions')).status, 401);
+  assert.strictEqual((await s.get('/auth/sessions', { headers: other.cookie })).status, 403);
+  const { sessions } = await (await s.get('/auth/sessions', { headers: owner.cookie })).json();
+  assert.strictEqual(sessions.length, 2); assert.strictEqual(sessions.filter(x => x.current).length, 1);
+  const id = sessions.find(x => !x.current).id;
+  const end = (c, body, h = {}) => s.get('/auth/sessions/end', { method: 'POST', headers: { ...c, ...h }, body: JSON.stringify(body) });
+  assert.strictEqual((await end(other.cookie, { id })).status, 403);
+  assert.strictEqual((await end(owner.cookie, { id }, { Origin: 'https://evil.test' })).status, 401);
+  assert.strictEqual((await end(owner.cookie, { id: '' })).status, 404);
+  assert.strictEqual((await end(owner.cookie, { id })).status, 200);
+  assert.strictEqual((await s.get('/auth/me', { headers: other.cookie })).status, 401);
+  assert.strictEqual((await s.get('/auth/me', { headers: owner.cookie })).status, 200);
+});
+
+test('only the owner can delete songs and graphics', async () => {
+  const s = await start({ state: connected(), env: { ADMIN_EMAILS: 'ucowner@example.test' } });
+  const owner = (await s.signIn('UCowner')).cookie, other = (await s.signIn('UCowner~2')).cookie;
+  const up = await s.get('/overlay/api/music/upload?title=x', { method: 'POST', headers: { ...other, 'Content-Type': 'audio/mpeg' }, body: Buffer.concat([Buffer.from('ID3'), Buffer.alloc(64)]) });
+  const { track } = await up.json(), del = c => s.get('/overlay/api/music/track/' + track.id, { method: 'DELETE', headers: c });
+  const no = await del(other); assert.strictEqual(no.status, 403); assert.strictEqual((await no.json()).reason, 'ownerOnly');
+  assert.strictEqual((await del(owner)).status, 200);
+  assert.strictEqual((await s.get('/overlay/api/ograf/graphic/none', { method: 'DELETE', headers: other })).status, 403);
+  assert.strictEqual((await s.get('/overlay/api/ograf/graphic/none', { method: 'DELETE', headers: owner })).status, 404);
+});
+
+test('malformed JSON is answered with 400', async () => {
+  const s = await start({ state: connected() }), H = { 'X-Control-Key': CONTROL };
+  for (const [op, method] of [['/show', 'POST'], ['/music/control', 'POST'], ['/music/order', 'POST'], ['/ograf/looks/chat', 'PUT']])
+    for (const body of ['{', 'null', '5']) assert.strictEqual((await s.get('/overlay/api' + op, { method, headers: H, body })).status, 400, op + ' ' + body);
+});
+
+test('names from people stay on one line of the log, and a wrong control key is logged', async () => {
+  const s = await start({ state: connected(), stdio: ['ignore', 'pipe', 'pipe'] });
+  let log = ''; for (const o of [s.child.stdout, s.child.stderr]) o.on('data', d => { log += d; });
+  await s.get('/overlay/api/music/upload?title=' + encodeURIComponent('x\naudit: forged\r\u2028y'), { method: 'POST', headers: { 'X-Control-Key': CONTROL, 'Content-Type': 'audio/mpeg' }, body: Buffer.concat([Buffer.from('ID3'), Buffer.alloc(64)]) });
+  for (let i = 0; i < 3; i++) await s.get('/overlay/api/clear', { method: 'POST', headers: { 'X-Control-Key': 'nope', 'X-Real-IP': '10.0.0.9' } });
+  for (let i = 0; i < 100 && !/wrong control key/.test(log); i++) await new Promise(r => setTimeout(r, 20));
+  assert.match(log, /music: added "x audit: forged y"/); assert.doesNotMatch(log, /^audit: forged/m);
+  assert.strictEqual(log.match(/wrong control key from 10\.0\.0\.9/g).length, 1); assert.doesNotMatch(log, /nope/);
+});
+
+// an event stream that stays open; wait(test) gives the first music event that passes
+async function musicPage(s, query, headers = {}) {
+  const ac = new AbortController(), r = await fetch(s.base + '/overlay/api/events?' + query, { signal: ac.signal, headers });
+  const p = { status: r.status, last: null, closed: false, close: () => ac.abort(), reader: r.body.getReader() }; let buf = '';
+  (async () => { try { for (;;) { const { done, value } = await p.reader.read(); if (done) break; buf += Buffer.from(value).toString(); let i;
+    while ((i = buf.indexOf('\n\n')) >= 0) { const m = /event: music\ndata: (.*)/.exec(buf.slice(0, i)); buf = buf.slice(i + 2); if (m) p.last = JSON.parse(m[1]); } } } catch {} p.closed = true; })();
+  p.wait = async test => { for (let i = 0; i < 150; i++) { if (p.last && test(p.last)) return p.last; await new Promise(r => setTimeout(r, 20)); } throw new Error('never came: ' + JSON.stringify(p.last)); };
+  return p;
+}
+test('a page\'s sound id is told to nobody else, and the sound can be tied to the keyer', async () => {
+  const s = await start({ state: connected() }), from = ip => ({ 'X-Real-IP': ip });
+  const visitor = await musicPage(s, 'role=music&audio=1&pid=visitor', from('10.0.0.66'));   // opened first, so it has the sound
+  await visitor.wait(d => d.audioPage === 'visitor');
+  const keyer = await musicPage(s, 'role=music&audio=1&pid=keyer', from('10.0.0.5'));
+  const d = await keyer.wait(d => d.pages.sound === 2);
+  assert.strictEqual(d.audioPage, null); assert.strictEqual(d.pages.addresses, undefined); assert.strictEqual('soundFrom' in d.player, false);
+  const control = body => s.get('/overlay/api/music/control', { method: 'POST', headers: { 'X-Control-Key': CONTROL }, body: JSON.stringify({ action: 'sound', ...body }) });
+  assert.strictEqual((await control({ address: 'not an address' })).status, 400); assert.strictEqual((await control({})).status, 400);
+  const { pages } = await (await control({ address: '10.0.0.5' })).json();
+  assert.deepStrictEqual([pages.from, pages.playing, pages.addresses.sort()], ['10.0.0.5', '10.0.0.5', ['10.0.0.5', '10.0.0.66']]);
+  await keyer.wait(d => d.audioPage === 'keyer'); await visitor.wait(d => d.audioPage === null);
+  const room = await musicPage(s, 'role=control', { 'X-Control-Key': CONTROL }), outsider = await musicPage(s, 'role=control');
+  assert.strictEqual((await room.wait(() => true)).pages.playing, '10.0.0.5');
+  assert.strictEqual((await outsider.wait(() => true)).pages.addresses, undefined);
+  keyer.close(); await visitor.wait(d => d.audioPage === 'visitor');                       // the keyer is gone: better some sound than none
+  const back = await musicPage(s, 'role=music&audio=1&pid=keyer2', from('10.0.0.5')); await back.wait(d => d.audioPage === 'keyer2');
+  [visitor, back, room, outsider].forEach(p => p.close());
+});
+
+test('many open pages from one address cannot lock the others out', async () => {
+  const s = await start({ state: connected() }), many = [];
+  for (let i = 0; i < 100; i++) many.push(await musicPage(s, 'role=chat', { 'X-Real-IP': '10.0.0.66' }));
+  assert.strictEqual((await s.get('/overlay/api/events', { headers: { 'X-Real-IP': '10.0.0.66' } })).status, 503);
+  const keyer = await musicPage(s, 'role=music&pid=k', { 'X-Real-IP': '10.0.0.5' });
+  assert.strictEqual(keyer.status, 200); await keyer.wait(d => d.audioPage === 'k');
+  for (let i = 0; i < 100 && !many[99].closed; i++) await new Promise(r => setTimeout(r, 20));
+  assert.deepStrictEqual([many[99].closed, many[0].closed, keyer.closed], [true, false, false]);
+  [...many, keyer].forEach(p => p.close());
+});
+
+test('the control room has no code in its HTML, so the content policy can refuse any', () => {
+  const read = f => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
+  const html = read('youtube-explorer/index.html'), app = read('youtube-explorer/app.js');
+  assert.deepStrictEqual(html.match(/<script[^>]*>/g), ['<script src="/app.js">']);
+  assert.doesNotMatch(html + app, /\son[a-z]+="/);
+  assert.match(read('nginx/youtube.lan'), /script-src 'self';/);
+  const known = /const CLICKS = \{([\s\S]*?)\};/.exec(app)[1];
+  for (const [, name] of app.matchAll(/data-do="(\w+)"/g)) assert.match(known, new RegExp('\\b' + name + '\\b'));
 });

@@ -91,7 +91,7 @@ const POS = ['bottom-left', 'bottom-center', 'bottom-right', 'top-left', 'top-ri
 const SCALE = Math.min(3, Math.max(0.3, +q.get('scale') || 1));
 const AUDIO = q.get('audio') !== '0', GRAPHIC = q.get('graphic') !== '0';
 const BASE_SIZE = 0.875;   // same base size as the chat overlay
-const PID = Math.random().toString(36).slice(2, 12);   // this page's id, so the server can pick one page to play the sound
+const PID = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');   // this page's secret id, so the server can pick one page to play the sound
 
 document.documentElement.style.setProperty('--scale', BASE_SIZE * SCALE);
 const $ = id => document.getElementById(id);

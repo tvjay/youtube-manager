@@ -10,7 +10,7 @@ limit_req_zone  $binary_remote_addr zone=ycr_auth:1m   rate=30r/m;
 limit_conn_zone $binary_remote_addr zone=ycr_events:1m;
 map $uri $ycr_frame { default "DENY"; ~^/overlay/ ""; }
 map $uri $ycr_csp {
-    default "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; media-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+    default "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; media-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
     ~^/overlay/ "";
 }
 

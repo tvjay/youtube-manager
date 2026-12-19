@@ -3,7 +3,7 @@
 //  /auth/*        Google sign-in (OAuth web-server flow). The server keeps the channel's
 //                 refresh token, so the control room never has to re-sign-in mid-show.
 //                 Anyone who signs in with a Google account that manages the connected
-//                 channel gets a 30-day session cookie.
+//                 channel gets a session cookie (SESSION_DAYS; SESSION_DAYS_OTHERS for anyone but the owner).
 //  /api/yt/*      Proxy to the YouTube Data API v3, using the channel's token.
 //  /overlay/api/* Chat overlay relay (Server-Sent Events to OBS/vMix/keyer pages).
 //  /overlay/api/music/*  Music library + shared player for the Now Playing overlay.
@@ -23,6 +23,7 @@
 //   MAX_LIBRARY_MB size limit for the music library, default 4096
 //   ADMIN_EMAILS   comma-separated accounts that may delete and disconnect; default: whoever first connected the channel
 //   SESSION_DAYS   longest a sign-in lasts, default 7
+//   SESSION_DAYS_OTHERS  the same for anyone who isn't the owner, default 7 and never more than SESSION_DAYS
 //   SESSION_IDLE_HOURS  a sign-in unused this long ends, default 72
 //   CHAT_STREAM    "off" makes the control room poll chat instead of streaming it
 //   CHAT_STREAM_PAUSE_SECONDS  rest between chat stream connections: less quota, later messages; default 0
@@ -56,6 +57,7 @@ const CONTROL_KEY = process.env.CONTROL_KEY || '';
 const STATE_DIR = process.env.STATE_DIRECTORY || '/var/lib/overlay-relay';
 const STATE_FILE = path.join(STATE_DIR, 'state.json');
 const SESSION_MS = (+process.env.SESSION_DAYS || 7) * 864e5;
+const OTHERS_MS = Math.min(SESSION_MS, (+process.env.SESSION_DAYS_OTHERS || 7) * 864e5);   // a manager removed from the channel keeps a session until it ends
 const IDLE_MS = (+process.env.SESSION_IDLE_HOURS || 72) * 3600e3;
 const ADMIN_EMAILS = (process.env.ADMIN_EMAILS || '').toLowerCase().split(',').map(s => s.trim()).filter(Boolean);
 // Everything the control room's pages call; anything else is refused
@@ -78,7 +80,7 @@ if (!CLIENT_ID || !CLIENT_SECRET) console.warn('GOOGLE_CLIENT_ID / GOOGLE_CLIENT
 // ---------------------------------------------------------------- state
 // ownerId: the channel that may connect; kept after a disconnect or a broken token
 // channel: { id, title, thumb, refreshToken, connectedBy, connectedAt, lastRefresh, broken }
-// sessions: { [sha256(sid)]: { email, channelId, expires, seen } }  — the cookie value itself is never stored
+// sessions: { [sha256(sid)]: { email, channelId, created, expires, seen, ip } }  — the cookie value itself is never stored
 // adminEmail: who may delete and disconnect when ADMIN_EMAILS isn't set
 let state = { channel: null, sessions: {} };
 try { state = { ...state, ...JSON.parse(fs.readFileSync(STATE_FILE, 'utf8')) }; } catch {}
@@ -135,6 +137,11 @@ pruneSessions(); setInterval(pruneSessions, 600e3);
 // ---------------------------------------------------------------- helpers
 const rand = n => crypto.randomBytes(n).toString('base64url');
 const same = (a, b) => { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && crypto.timingSafeEqual(x, y); };
+// Names and titles come from people: one log line each, so nobody can write a line of their own into the log
+const oneLine = s => String(s).replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]+/g, ' ');
+const info = s => console.log(oneLine(s)), warn = s => console.warn(oneLine(s));
+// the visitor's address, as nginx saw it (the server itself only listens on 127.0.0.1)
+const ipOf = req => String(req.headers['x-real-ip'] || req.socket.remoteAddress || '').slice(0, 45);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 function cookies(req) {
   const out = {};
@@ -142,6 +149,11 @@ function cookies(req) {
   return out;
 }
 const cookie = (name, value, opts) => `${name}=${encodeURIComponent(value)}; Path=${opts.path || '/'}; HttpOnly; Secure; SameSite=${opts.sameSite || 'Strict'}${opts.maxAge != null ? '; Max-Age=' + opts.maxAge : ''}`;
+// A path on this site, or '/'. Parsed the way a browser does, so "/\\other.site" or "/<tab>/other.site" can't lead away.
+function ourPath(v) {
+  let u; try { u = new URL(v || '/', PUBLIC_URL); } catch { return '/'; }
+  return u.origin === new URL(PUBLIC_URL).origin && !u.pathname.startsWith('//') ? u.pathname + u.search + u.hash : '/';
+}
 const signedOut = () => ({ 'Set-Cookie': cookie('sid', '', { maxAge: 0 }) });
 const againLink = (query = '') => `<p><a style="color:#3b82f6" href="/auth/login${query}">Sign in again</a></p>`;
 function json(res, code, obj, headers = {}) {
@@ -163,6 +175,13 @@ function readBody(req, limit = 65536) {
     req.on('end', () => resolve(Buffer.concat(chunks)));
     req.on('error', reject);
   });
+}
+// A JSON object or list from the request; anything else is answered with 400
+async function jsonBody(req, limit) {
+  const raw = (await readBody(req, limit)).toString(); let v;
+  try { v = JSON.parse(raw.trim() || '{}'); } catch {}
+  if (!v || typeof v !== 'object') throw Object.assign(new Error('The body must be JSON.'), { status: 400 });
+  return v;
 }
 // every call to Google gives up after a while instead of hanging
 const timed = (url, opts = {}, ms = 20000) => fetch(url, { ...opts, signal: AbortSignal.timeout(ms) });
@@ -215,13 +234,23 @@ setInterval(() => { const now = Date.now(); for (const m of [pending, handoffs])
 // ---------------------------------------------------------------- overlay relay
 let current = null, seq = 0;
 const viewers = new Set();   // every live /events stream; res.role is chat, music (overlay pages) or control (the Music page)
-function send(data, ...roles) {
-  for (const res of viewers) {
-    if (roles.length && !roles.includes(res.role)) continue;
-    if (res.writableLength > 1e6) res.destroy();   // stuck reader: drop it, the page reconnects
-    else res.write(data);
-  }
+function push(res, data) {
+  if (res.writableLength > 1e6) res.destroy();   // stuck reader: drop it, the page reconnects
+  else res.write(data);
 }
+function send(data, ...roles) { for (const res of viewers) if (!roles.length || roles.includes(res.role)) push(res, data); }
+// When every place is taken, the address holding the most gives one up to an address with clearly fewer,
+// so nobody can lock the keyer out by opening pages.
+function makeRoom(ip) {
+  if (viewers.size < MAX_VIEWERS) return true;
+  const held = new Map(); for (const v of viewers) held.set(v.ip, (held.get(v.ip) || 0) + 1);
+  const [most, n] = [...held].reduce((a, b) => b[1] > a[1] ? b : a);
+  if (n <= (held.get(ip) || 0) + 1) return false;
+  const newest = [...viewers].filter(v => v.ip === most).pop();
+  viewers.delete(newest); newest.destroy();
+  return true;
+}
+let wrongKeyAt = 0;
 const overlayCount = () => { let n = 0; for (const r of viewers) if (r.role !== 'control') n++; return n; };   // overlay pages only
 const str = (v, max) => (typeof v === 'string' ? v : '').slice(0, max);
 function cleanMsg(m) {
@@ -263,7 +292,7 @@ setInterval(() => send(': ping\n\n'), 25000);
 
 // ---------------------------------------------------------------- OGraf graphics
 const MAX_OGRAF = 50 * 1048576;
-async function handleOgraf(req, res, op, isControl) {
+async function handleOgraf(req, res, op, isControl, isOwner) {
   // ---- open to overlay pages: a package's files. Each is sandboxed in case someone opens it directly, and may be read by the
   // overlay page's sandboxed frame (which has no origin of its own).
   let m = /^\/files\/([\w.-]+)\/(.+)$/.exec(op);
@@ -282,12 +311,13 @@ async function handleOgraf(req, res, op, isControl) {
   if (req.method === 'POST' && op === '/upload') {
     let body;
     try { body = await readBody(req, MAX_OGRAF); } catch { return json(res, 413, { error: 'Packages can be up to 50 MB.' }); }
-    try { const g = await ograf.add(body); console.log(`ograf: added "${g.name}" (${g.id})`); looks.libraryChanged(g.id); return json(res, 200, { ok: true, graphic: g }); }
+    try { const g = await ograf.add(body); info(`ograf: added "${g.name}" (${g.id})`); looks.libraryChanged(g.id); return json(res, 200, { ok: true, graphic: g }); }
     catch (e) { return fixed(e); }
   }
   m = /^\/graphic\/([\w.-]+)$/.exec(op);
   if (m && req.method === 'DELETE') {
-    try { ograf.remove(m[1]); console.log(`ograf: deleted ${m[1]}`); looks.libraryChanged(m[1]); return json(res, 200, { ok: true }); } catch (e) { return fixed(e); }
+    if (!isOwner) return json(res, 403, { error: 'Only the control room owner can delete graphics.', reason: 'ownerOnly' });
+    try { ograf.remove(m[1]); info(`ograf: deleted ${m[1]}`); looks.libraryChanged(m[1]); return json(res, 200, { ok: true }); } catch (e) { return fixed(e); }
   }
   // overlay looks: GET /looks (every overlay), PUT /looks/<overlay> { graphic, fields, change }, DELETE /looks/<overlay> (back to the classic card)
   if (req.method === 'GET' && op === '/looks') return json(res, 200, { overlays: looks.all(), graphics: ograf.list() });
@@ -295,8 +325,8 @@ async function handleOgraf(req, res, op, isControl) {
   if (m && (req.method === 'PUT' || req.method === 'POST' || req.method === 'DELETE')) {
     try {
       if (req.method === 'DELETE') return json(res, 200, { ok: true, overlay: looks.clear(m[1]) });
-      let input; try { input = JSON.parse((await readBody(req, 100000)).toString() || '{}'); } catch (e) { if (e.status) throw e; return json(res, 400, { error: 'The body must be JSON.' }); }
-      const o = looks.set(m[1], input); console.log(`look: ${m[1]} uses ${o.graphic}`); return json(res, 200, { ok: true, overlay: o });
+      const input = await jsonBody(req, 100000);
+      const o = looks.set(m[1], input); info(`look: ${m[1]} uses ${o.graphic}`); return json(res, 200, { ok: true, overlay: o });
     } catch (e) { return fixed(e); }
   }
   return json(res, 404, { error: 'not found' });
@@ -327,7 +357,7 @@ const publicTrack = t => t && { id: t.id, title: t.title, artist: t.artist, albu
 // mode: after a song ends — stop | next (stop at the end of the list) | loop (whole list) | repeat (same song)
 // graphic: always (while playing) | intro (first `introSecs` of each song) | off
 let player = { trackId: null, playing: false, position: 0, refAt: Date.now(), volume: 0.8, mode: 'next',
-  graphic: 'always', introSecs: 10, playId: 0 };
+  graphic: 'always', introSecs: 10, playId: 0, soundFrom: '' };
 try { player = { ...player, ...JSON.parse(fs.readFileSync(path.join(MUSIC_DIR, 'player.json'), 'utf8')), playing: false }; } catch {}
 let endTimer = null;
 const posNow = () => player.playing ? player.position + (Date.now() - player.refAt) / 1000 : player.position;
@@ -336,21 +366,25 @@ const posNow = () => player.playing ? player.position + (Date.now() - player.ref
 // browser) — two copies of a song a few ms apart sound hollow/echoey. Pages that can play sound register
 // when they connect; the server picks the longest-open one and the rest stay silent.
 // If the chosen page closes, the next one takes over.
-const musicPages = new Map();   // pid -> { res, audio, since }
+// The control room can tie the sound to one address (player.soundFrom, e.g. the keyer's): while a page from there is
+// open, no other page gets the sound. A page's id is its own secret: it is only ever sent back to that page.
+const musicPages = new Map();   // pid -> { res, audio, since, ip }
 function soundPage() {
-  let best = null;
-  for (const [pid, p] of musicPages) {
-    if (!p.audio) continue;
-    if (!best || p.since < best.p.since) best = { pid, p };
-  }
-  return best?.pid || null;
+  const all = [...musicPages].filter(([, p]) => p.audio), there = all.filter(([, p]) => p.ip === player.soundFrom);
+  return (there.length ? there : all).reduce((a, b) => !a || b[1].since < a[1].since ? b : a, null)?.[0] || null;
 }
-const pagesInfo = () => ({ total: musicPages.size, sound: [...musicPages.values()].filter(p => p.audio).length });
-function musicEvent() {
-  return `event: music\ndata: ${JSON.stringify({ player, track: publicTrack(trackById(player.trackId)), serverNow: Date.now(),
-    audioPage: soundPage(), pages: pagesInfo() })}\n\n`;
+// full: for the control room only, with the pages' addresses
+function pagesInfo(full) {
+  const sound = [...musicPages.values()].filter(p => p.audio), now = soundPage();
+  return { total: musicPages.size, sound: sound.length,
+    ...(full ? { from: player.soundFrom, playing: now ? musicPages.get(now).ip : '', addresses: [...new Set(sound.map(p => p.ip))] } : {}) };
 }
-const sendMusic = () => send(musicEvent(), 'music', 'control');
+const publicPlayer = () => { const { soundFrom, ...p } = player; return p; };
+function musicEvent(res) {
+  return `event: music\ndata: ${JSON.stringify({ player: publicPlayer(), track: publicTrack(trackById(player.trackId)), serverNow: Date.now(),
+    audioPage: res.pid && res.pid === soundPage() ? res.pid : null, pages: pagesInfo(res.trusted) })}\n\n`;
+}
+const sendMusic = () => { for (const res of viewers) if (res.role === 'music' || res.role === 'control') push(res, musicEvent(res)); };
 function musicChanged() {
   writeAtomic(path.join(MUSIC_DIR, 'player.json'), JSON.stringify({ ...player, playing: false }));
   sendMusic();
@@ -434,7 +468,7 @@ const cleanMeta = (b, t = {}) => ({
   title: str(b.title ?? t.title, 200).trim() || 'Untitled', artist: str(b.artist ?? t.artist, 200).trim(), album: str(b.album ?? t.album, 200).trim(),
   duration: Number.isFinite(+b.duration) && +b.duration > 0 ? Math.min(+b.duration, 86400) : t.duration || 0 });
 
-async function handleMusic(req, res, url, op, isControl) {
+async function handleMusic(req, res, url, op, isControl, isOwner) {
   // ---- open to overlay pages: the audio file and artwork
   let m = /^\/(audio|art)\/([\w-]+)$/.exec(op);
   if (m && ['GET', 'HEAD'].includes(req.method)) {
@@ -446,7 +480,7 @@ async function handleMusic(req, res, url, op, isControl) {
 
   // ---- control (signed in)
   if (req.method === 'GET' && op === '/library')
-    return json(res, 200, { tracks: library.map(publicTrack), player, pages: pagesInfo(), serverNow: Date.now() });
+    return json(res, 200, { tracks: library.map(publicTrack), player: publicPlayer(), pages: pagesInfo(true), serverNow: Date.now() });
 
   if (req.method === 'POST' && op === '/upload') {
     const type = mediaType(req);
@@ -460,7 +494,7 @@ async function handleMusic(req, res, url, op, isControl) {
     const meta = Object.fromEntries(url.searchParams);
     const t = { id, ...cleanMeta(meta), type: type === 'audio/mp3' ? 'audio/mpeg' : type, size, artType: null, addedAt: Date.now() };
     library.push(t); saveLib();
-    console.log(`music: added "${t.title}" (${(size / 1048576).toFixed(1)} MB)`);
+    info(`music: added "${t.title}" (${(size / 1048576).toFixed(1)} MB)`);
     return json(res, 200, { ok: true, track: publicTrack(t) });
   }
 
@@ -483,21 +517,22 @@ async function handleMusic(req, res, url, op, isControl) {
       return json(res, 200, { ok: true, track: publicTrack(t) });
     }
     if (!m[2] && req.method === 'POST') {
-      Object.assign(t, cleanMeta(JSON.parse((await readBody(req, 8192)).toString() || '{}'), t)); saveLib();
+      Object.assign(t, cleanMeta(await jsonBody(req, 8192), t)); saveLib();
       if (player.trackId === t.id) musicChanged();
       return json(res, 200, { ok: true, track: publicTrack(t) });
     }
     if (!m[2] && req.method === 'DELETE') {
+      if (!isOwner) return json(res, 403, { error: 'Only the control room owner can delete songs.', reason: 'ownerOnly' });
       library = library.filter(x => x.id !== t.id); saveLib();
       fs.rm(audioPath(t.id), { force: true }, () => {}); fs.rm(artPath(t.id), { force: true }, () => {});
       if (player.trackId === t.id) stopPlayer({ trackId: null });
-      console.log(`music: deleted "${t.title}"`);
+      info(`music: deleted "${t.title}"`);
       return json(res, 200, { ok: true });
     }
   }
 
   if (req.method === 'POST' && op === '/order') {
-    const ids = JSON.parse((await readBody(req, 65536)).toString() || '[]');
+    const ids = await jsonBody(req, 65536);
     if (!Array.isArray(ids)) return json(res, 400, { error: 'bad order' });
     const rank = new Map(ids.map((id, i) => [id, i]));
     library.sort((a, b) => (rank.get(a.id) ?? 1e9) - (rank.get(b.id) ?? 1e9)); saveLib();
@@ -505,7 +540,7 @@ async function handleMusic(req, res, url, op, isControl) {
   }
 
   if (req.method === 'POST' && op === '/control') {
-    const b = JSON.parse((await readBody(req, 4096)).toString() || '{}');
+    const b = await jsonBody(req, 4096);
     const cur = trackById(player.trackId), i = library.findIndex(t => t.id === player.trackId);
     switch (b.action) {
       case 'play': {
@@ -531,9 +566,12 @@ async function handleMusic(req, res, url, op, isControl) {
         if (['always', 'intro', 'off'].includes(b.graphic)) player.graphic = b.graphic;
         if (b.introSecs != null) player.introSecs = Math.min(600, Math.max(3, Math.round(+b.introSecs) || 10));
         musicChanged(); break;
+      // which address the sound plays at ('' = whichever page has been open longest)
+      case 'sound': if (typeof b.address !== 'string' || !/^[\da-fA-F:.]{0,45}$/.test(b.address)) return json(res, 400, { error: 'Give the address of a Now Playing page, or "" for automatic.' });
+        player.soundFrom = b.address; musicChanged(); break;
       default: return json(res, 400, { error: 'unknown action' });
     }
-    return json(res, 200, { ok: true, player, pages: pagesInfo(), viewers: overlayCount(), serverNow: Date.now() });
+    return json(res, 200, { ok: true, player: publicPlayer(), pages: pagesInfo(true), viewers: overlayCount(), serverNow: Date.now() });
   }
   return json(res, 404, { error: 'not found' });
 }
@@ -550,7 +588,7 @@ async function completeSignIn(saved, code) {
   if (!SCOPES.slice(2).every(s => granted.includes(s)))
     return { page: [400, 'More permission needed', '<p>Please sign in again and leave <b>all</b> the YouTube permission boxes ticked — the control room needs them to manage broadcasts and chat.</p>' + againLink('?reconnect=1')] };
   let email = '';
-  try { email = JSON.parse(Buffer.from(t.id_token.split('.')[1], 'base64url').toString()).email || ''; } catch {}  // came straight from Google over TLS
+  try { const who = JSON.parse(Buffer.from(t.id_token.split('.')[1], 'base64url').toString()); if (who.email_verified !== false) email = who.email || ''; } catch {}  // came straight from Google over TLS
   const ch = await timed('https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true', { headers: { Authorization: 'Bearer ' + t.access_token } })
     .then(r => r.json()).catch(() => ({}));
   const c = ch.items?.[0];
@@ -559,11 +597,11 @@ async function completeSignIn(saved, code) {
   // Only the approved channel gets in, even when nothing is connected or the stored token has stopped working
   const allowed = allowedChannel();
   if (!allowed) {
-    console.warn(`sign-in refused: no channel approved yet (${email}, channel ${c.id})`);
+    warn(`sign-in refused: no channel approved yet (${email}, channel ${c.id})`);
     return { page: [403, 'Channel not approved yet', `<p>To let <b>${esc(c.snippet.title)}</b> use this control room, add this line to <code>/etc/overlay-relay.env</code> on the server:</p><p><code>ALLOWED_CHANNEL_ID=${esc(c.id)}</code></p><p>Then run <code>systemctl restart overlay-relay</code> and sign in again.</p>`] };
   }
   if (c.id !== allowed) {
-    console.warn(`sign-in refused: ${email} (channel ${c.id}) is not the approved channel`);
+    warn(`sign-in refused: ${email} (channel ${c.id}) is not the approved channel`);
     return { page: [403, 'Not allowed', `<p><b>${esc(email)}</b> signed in as <b>${esc(c.snippet.title)}</b>, which isn't the channel this control room manages.</p>${againLink()}`] };
   }
   if (state.ownerId && state.ownerId !== allowed) state.adminEmail = '';   // switched channels: new owner
@@ -594,8 +632,7 @@ async function handle(req, res) {
     const home = OUR_ORIGINS.find(o => hostOf(o) === req.headers.host);
     if (!home) { res.writeHead(302, { Location: PUBLIC_URL + '/auth/login' + url.search }); return res.end(); }
     const st = rand(24), nonce = rand(24), verifier = rand(48);
-    let ret = url.searchParams.get('return') || '/';
-    if (!ret.startsWith('/') || ret.startsWith('//')) ret = '/';
+    const ret = ourPath(url.searchParams.get('return'));
     const reconnect = url.searchParams.get('reconnect') === '1' || !state.channel || state.channel.broken;
     // anyone can start a sign-in, so cap how many are remembered (oldest go first)
     while (pending.size >= MAX_PENDING) pending.delete(pending.keys().next().value);
@@ -615,13 +652,13 @@ async function handle(req, res) {
     if (h) handoffs.delete(url.searchParams.get('h'));
     if (!h || h.expires < Date.now() || !same(cookies(req)[bindName(h.nonce)] || '', h.nonce) || state.channel?.id !== h.channelId)
       return page(res, 400, 'Sign-in expired', '<p>Please start the sign-in again, in this browser.</p>');
-    const sid = rand(32);
-    state.sessions[hashSid(sid)] = { email: h.email, channelId: h.channelId, expires: Date.now() + SESSION_MS, seen: Date.now() };
+    const sid = rand(32), lasts = isAdmin(h.email) ? SESSION_MS : OTHERS_MS, now = Date.now();
+    state.sessions[hashSid(sid)] = { email: h.email, channelId: h.channelId, created: now, expires: now + lasts, seen: now, ip: ipOf(req) };
     save();
-    console.log(`sign-in: ${h.email} (${state.channel.title})`);
+    info(`sign-in: ${h.email} (${state.channel.title})`);
     // the binding cookie stays for as long as the callback may be repeated (below)
     res.writeHead(302, { Location: h.ret || '/', 'Set-Cookie': [cookie(bindName(h.nonce), h.nonce, { path: '/auth', sameSite: 'Lax', maxAge: REPEAT_MS / 1000 }),
-      cookie('sid', sid, { maxAge: SESSION_MS / 1000 })] });
+      cookie('sid', sid, { maxAge: lasts / 1000 })] });
     return res.end();
   }
 
@@ -631,7 +668,7 @@ async function handle(req, res) {
     const known = saved?.results?.get(code);
     if (!saved || saved.expires < Date.now() || (!known && saved.results?.size >= MAX_CODES)) {
       // says what was wrong, never the values: they are one-time secrets
-      console.warn(`sign-in callback refused: state ${!st ? 'missing' : !saved ? 'unknown' : saved.expires < Date.now() ? 'expired' : 'known'}, code ${!code ? 'missing' : known ? 'same' : 'new'}, tries ${saved?.results?.size || 0}, waiting ${pending.size}`);
+      warn(`sign-in callback refused: state ${!st ? 'missing' : !saved ? 'unknown' : saved.expires < Date.now() ? 'expired' : 'known'}, code ${!code ? 'missing' : known ? 'same' : 'new'}, tries ${saved?.results?.size || 0}, waiting ${pending.size}`);
       return page(res, 400, 'Sign-in expired', '<p>Please start the sign-in again.</p>');
     }
     // Google sometimes sends the browser here twice, usually with a second code, and the first answer is dropped. Each code
@@ -667,8 +704,30 @@ async function handle(req, res) {
     if (!s || !fromOurSite(req)) return json(res, 401, { error: 'Sign in first.' });
     if (!isAdmin(s.email)) return json(res, 403, { error: 'Only the control room owner can sign everyone out.' });
     state.sessions = {}; handoffs.clear(); save(); chat.stopAll();
-    console.log(`audit: ${s.email} signed everyone out`);
+    info(`audit: ${s.email} signed everyone out`);
     return json(res, 200, { ok: true }, signedOut());
+  }
+
+  // who is signed in, and ending one sign-in (a manager who left, a browser left open somewhere)
+  if (p === '/auth/sessions' && req.method === 'GET') {
+    const s = sessionOf(req);
+    if (!s) return json(res, 401, { error: 'Sign in first.' });
+    if (!isAdmin(s.email)) return json(res, 403, { error: 'Only the control room owner can see who is signed in.' });
+    pruneSessions();
+    return json(res, 200, { sessions: Object.entries(state.sessions).map(([id, x]) => ({ id: id.slice(0, 16), email: x.email, created: x.created || null,
+      seen: x.seen, expires: x.expires, ip: x.ip || '', current: id === s.sid })).sort((a, b) => b.seen - a.seen) });
+  }
+  if (p === '/auth/sessions/end' && req.method === 'POST') {
+    const s = sessionOf(req);
+    if (!s || !fromOurSite(req)) return json(res, 401, { error: 'Sign in first.' });
+    if (!isAdmin(s.email)) return json(res, 403, { error: 'Only the control room owner can end a sign-in.' });
+    const { id } = await jsonBody(req, 4096);
+    const key = typeof id === 'string' && id.length === 16 && Object.keys(state.sessions).find(k => k.startsWith(id));
+    if (!key) return json(res, 404, { error: 'That sign-in has already ended.' });
+    const email = state.sessions[key].email;
+    delete state.sessions[key]; save();
+    info(`audit: ${s.email} ended a sign-in of ${email}`);
+    return json(res, 200, { ok: true }, key === s.sid ? signedOut() : {});
   }
 
   if (p === '/auth/disconnect' && req.method === 'POST') {
@@ -679,7 +738,7 @@ async function handle(req, res) {
     if (rt) await postForm('https://oauth2.googleapis.com/revoke', { token: rt }).catch(() => {});
     // ownerId stays: only the same channel can reconnect
     state.channel = null; state.sessions = {}; access = { token: null, exp: 0 }; save(); chat.stopAll();
-    console.log(`channel disconnected by ${s.email}`);
+    info(`channel disconnected by ${s.email}`);
     return json(res, 200, { ok: true }, signedOut());
   }
 
@@ -710,7 +769,7 @@ async function handle(req, res) {
       if (!ours) console.error(e);
       return json(res, 502, { error: { message: ours ? e.message : 'Could not reach YouTube. Try again.', errors: [{ reason: ours ? e.code : 'upstream' }] } });
     }
-    if (req.method !== 'GET') console.log(`audit: ${s.email} ${req.method} ${m[1]}/${m[2]} ${JSON.stringify(Object.fromEntries(url.searchParams))} -> ${up.status}`);
+    if (req.method !== 'GET') info(`audit: ${s.email} ${req.method} ${m[1]}/${m[2]} ${JSON.stringify(Object.fromEntries(url.searchParams))} -> ${up.status}`);
     res.writeHead(up.status, { 'Content-Type': up.headers.get('content-type') || 'application/json', 'Cache-Control': 'no-store' });
     return res.end(data);
   }
@@ -731,11 +790,15 @@ async function handle(req, res) {
     const op = p.slice('/overlay/api'.length);
     const controlKey = req.headers['x-control-key'] || '';         // never taken from the URL, which ends up in logs
     const s = sessionOf(req);
-    const isControl = (CONTROL_KEY.length >= 16 && same(controlKey, CONTROL_KEY)) || (s && fromOurSite(req));
+    const hasKey = CONTROL_KEY.length >= 16 && same(controlKey, CONTROL_KEY);
+    const isControl = hasKey || !!(s && fromOurSite(req)), isOwner = hasKey || !!(s && fromOurSite(req) && isAdmin(s.email));
+    if (controlKey && !hasKey && Date.now() - wrongKeyAt > 10e3) { wrongKeyAt = Date.now(); warn(`audit: wrong control key from ${ipOf(req)}`); }   // at most one line per 10 s
     if (req.method === 'GET' && op === '/events') {
-      if (viewers.size >= MAX_VIEWERS) return json(res, 503, { error: 'Too many overlay pages are connected.' });
+      const ip = ipOf(req);
+      if (!makeRoom(ip)) return json(res, 503, { error: 'Too many overlay pages are connected.' });
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
       const role = url.searchParams.get('role');
+      res.ip = ip; res.trusted = isControl;
       res.role = ['music', 'control', 'rundown', 'chapters'].includes(role) ? role : 'chat';   // control = the control room listening in, not an overlay
       res.write(`retry: 2000\n\nevent: hello\ndata: ${JSON.stringify({ build: BOOT })}\n\n`);   // pages reload themselves when the server was updated
       viewers.add(res);
@@ -743,11 +806,12 @@ async function handle(req, res) {
       // a Now Playing page says so (&role=music&pid=…&audio=1)
       const pid = res.role === 'music' ? str(url.searchParams.get('pid'), 40).replace(/[^\w-]/g, '') : '';
       if (pid) {
-        musicPages.set(pid, { res, audio: url.searchParams.get('audio') !== '0',
+        res.pid = pid;
+        musicPages.set(pid, { res, ip, audio: url.searchParams.get('audio') !== '0',
           since: musicPages.get(pid)?.since || Date.now() });   // a reconnecting page keeps its place
         sendMusic();          // everyone learns who plays the sound now
       } else res.write(res.role === 'chat' ? stateEvent() : res.role === 'rundown' ? listEvent('rundown', rundown.view()) : res.role === 'chapters' ? listEvent('chapters', chapters.view())
-        : musicEvent() + listEvent('rundown', rundown.view()) + listEvent('chapters', chapters.view()) + listEvent('chapterTimes', chapterTimes.view()));
+        : musicEvent(res) + listEvent('rundown', rundown.view()) + listEvent('chapters', chapters.view()) + listEvent('chapterTimes', chapterTimes.view()));
       res.on('close', () => {
         viewers.delete(res);
         if (pid && musicPages.get(pid)?.res === res) { musicPages.delete(pid); sendMusic(); }   // hand the sound to the next page
@@ -756,9 +820,9 @@ async function handle(req, res) {
     }
     if (op === '/health') return json(res, 200, { ok: true });
     if (req.method !== 'GET' && isControl) res.on('finish', () =>
-      console.log(`audit: ${s?.email || 'control-key'} ${req.method} overlay${op} -> ${res.statusCode}`));
-    if (op.startsWith('/music/')) return handleMusic(req, res, url, op.slice('/music'.length), isControl);
-    if (op.startsWith('/ograf/')) return handleOgraf(req, res, op.slice('/ograf'.length), isControl);
+      info(`audit: ${s?.email || 'control-key'} ${req.method} overlay${op} -> ${res.statusCode}`));
+    if (op.startsWith('/music/')) return handleMusic(req, res, url, op.slice('/music'.length), isControl, isOwner);
+    if (op.startsWith('/ograf/')) return handleOgraf(req, res, op.slice('/ograf'.length), isControl, isOwner);
     if (!isControl) return json(res, 403, { error: 'Sign in to the control room first.' });
     // the chapters' stream times are a list of their own under /chapters/times
     const times = op === '/chapters/times' || op.startsWith('/chapters/times/');
@@ -777,11 +841,10 @@ async function handle(req, res) {
     if (req.method === 'GET' && op === '/info') {
       const roles = { chat: 0, music: 0, rundown: 0, chapters: 0 };
       for (const v of viewers) if (v.role in roles) roles[v.role]++;
-      return json(res, 200, { ok: true, viewers: overlayCount(), roles, pages: pagesInfo(), message: current });
+      return json(res, 200, { ok: true, viewers: overlayCount(), roles, pages: pagesInfo(true), message: current });
     }
     if (req.method === 'POST' && op === '/show') {
-      const b = await readBody(req, 16384);
-      current = { ...cleanMsg(JSON.parse(b.toString() || '{}')), shownAt: Date.now() }; broadcastOverlay();
+      current = { ...cleanMsg(await jsonBody(req, 16384)), shownAt: Date.now() }; broadcastOverlay();
       return json(res, 200, { ok: true, viewers: overlayCount() });
     }
     if (req.method === 'POST' && op === '/clear') { current = null; broadcastOverlay(); return json(res, 200, { ok: true, viewers: overlayCount() }); }
@@ -792,7 +855,7 @@ async function handle(req, res) {
 }
 
 http.createServer((req, res) => handle(req, res).catch(e => {
-  if (e.status === 413 && !res.headersSent) { const error = 'That is too large.'; return json(res, 413, { error: req.url.startsWith('/api/') ? { message: error } : error }); }
+  if ([400, 413].includes(e.status) && !res.headersSent) { const error = e.status === 400 ? e.message : 'That is too large.'; return json(res, e.status, { error: req.url.startsWith('/api/') ? { message: error } : error }); }
   console.error(e);
   if (!res.headersSent) json(res, 500, { error: { message: 'Server error. Details are in the server log.' } }); else res.end();
-})).listen(PORT, '127.0.0.1', () => console.log(`control-room server on 127.0.0.1:${PORT} (redirect URI ${REDIRECT_URI})`));
+})).listen(PORT, '127.0.0.1', () => info(`control-room server on 127.0.0.1:${PORT} (redirect URI ${REDIRECT_URI})`));
