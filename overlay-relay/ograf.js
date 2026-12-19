@@ -4,12 +4,13 @@
 // Packages are unpacked into <dir>/<id>/files with their details in <dir>/<id>/meta.json. The overlays
 // (overlay-looks.js) run a graphic in a sandboxed frame; this module only stores the packages.
 //
-//   makeOgraf({ dir, write }) -> { list, get, add, remove, file }
+//   makeOgraf({ dir, write }) -> { list, get, add (a promise), remove, file }
 'use strict';
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
 const crypto = require('crypto');
+const inflate = require('util').promisify(zlib.inflateRaw);
 
 const MAX_FILES = 2000, MAX_UNPACKED = 200 * 1048576;
 const ID_RE = /^[A-Za-z0-9][\w.-]{0,63}$/;
@@ -26,7 +27,7 @@ const safeName = n => typeof n === 'string' && n.length > 0 && n.length < 300 &&
   && n.split('/').every(s => s !== '..' && s !== '.' && s !== '');
 
 // ---- a small zip reader (stored and deflated entries; no encryption, no zip64)
-function unzip(buf) {
+async function unzip(buf) {
   let eocd = -1;
   for (let i = buf.length - 22; i >= Math.max(0, buf.length - 22 - 65535); i--) if (buf.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
   if (eocd < 0) throw fail(415, 'That isn\'t a zip file.');
@@ -52,7 +53,7 @@ function unzip(buf) {
     const raw = buf.subarray(start, start + csize);
     let data;
     if (method === 0) data = raw;
-    else if (method === 8) { try { data = zlib.inflateRawSync(raw, { maxOutputLength: usize + 1 }); } catch { throw fail(415, 'The zip file is damaged.'); } }
+    else if (method === 8) { try { data = await inflate(raw, { maxOutputLength: usize + 1 }); } catch { throw fail(415, 'The zip file is damaged.'); } }
     else throw fail(415, 'The zip file uses a compression that isn\'t supported.');
     if (data.length !== usize) throw fail(415, 'The zip file is damaged.');
     files.set(name, data);
@@ -62,7 +63,8 @@ function unzip(buf) {
 
 module.exports = function makeOgraf({ dir, write }) {
   fs.mkdirSync(dir, { recursive: true });
-  for (const f of fs.readdirSync(dir)) if (f.includes('.new-')) fs.rmSync(path.join(dir, f), { recursive: true, force: true });   // an upload that never finished
+  const TEMP = /\.new-[0-9a-f]{8}$/, tempName = id => path.join(dir, id + '.new-' + crypto.randomBytes(4).toString('hex'));
+  for (const f of fs.readdirSync(dir)) if (TEMP.test(f)) fs.rmSync(path.join(dir, f), { recursive: true, force: true });   // an upload or a delete that never finished
   const library = new Map();    // id -> meta
   for (const f of fs.readdirSync(dir)) {
     try { const m = JSON.parse(fs.readFileSync(path.join(dir, f, 'meta.json'), 'utf8')); if (m.id === f) library.set(m.id, m); }
@@ -74,9 +76,20 @@ module.exports = function makeOgraf({ dir, write }) {
   const list = () => [...library.values()].sort((a, b) => a.name.localeCompare(b.name)).map(publicMeta);
   const fileUrl = (m, rel) => `/overlay/api/ograf/files/${encodeURIComponent(m.id)}/${rel.split('/').map(encodeURIComponent).join('/')}?v=${m.addedAt}`;
 
-  function add(buf) {
+  // Moves a package out of the way at once and deletes its files in the background.
+  function discard(id) {
+    const from = path.join(dir, id), to = tempName(id);
+    if (!fs.existsSync(from)) return;
+    fs.renameSync(from, to);
+    fs.promises.rm(to, { recursive: true, force: true }).catch(e => console.error('ograf: could not delete old files:', e.message));
+  }
+
+  // Packages are unpacked one at a time, without holding up the overlays and the music meanwhile.
+  let last = Promise.resolve();
+  const add = buf => (last = last.catch(() => {}).then(() => install(buf)));
+  async function install(buf) {
     if (buf.length < 22 || buf.readUInt32LE(0) !== 0x04034b50) throw fail(415, 'That isn\'t a zip file. Upload the .ograf.zip package.');
-    const files = unzip(buf);
+    const files = await unzip(buf);
     const manifests = [...files.keys()].filter(n => /\.ograf\.json$/i.test(n)).sort((a, b) => a.split('/').length - b.split('/').length || a.localeCompare(b));
     if (!manifests.length) throw fail(415, 'The package has no .ograf.json manifest.');
     const root = path.posix.dirname(manifests[0]) === '.' ? '' : path.posix.dirname(manifests[0]) + '/';
@@ -91,27 +104,27 @@ module.exports = function makeOgraf({ dir, write }) {
       customActions: Array.isArray(man.customActions) ? man.customActions.filter(a => a && typeof a.id === 'string').slice(0, 20)
         .map(a => ({ id: a.id.slice(0, 80), name: String(a.name || a.id).slice(0, 80), schema: a.schema && typeof a.schema === 'object' ? a.schema : null })) : [],
       main: man.main, thumbnail: thumb, size: 0, addedAt: Date.now() };
-    const tmp = path.join(dir, man.id + '.new-' + crypto.randomBytes(4).toString('hex'));
+    const tmp = tempName(man.id), made = new Set();
     try {
       for (const [name, data] of files) {
         if (!name.startsWith(root)) continue;
         const dest = path.join(tmp, 'files', name.slice(root.length));
-        fs.mkdirSync(path.dirname(dest), { recursive: true });
-        fs.writeFileSync(dest, data); meta.size += data.length;
+        const folder = path.dirname(dest);
+        if (!made.has(folder)) { await fs.promises.mkdir(folder, { recursive: true }); made.add(folder); }
+        await fs.promises.writeFile(dest, data); meta.size += data.length;
       }
       write(path.join(tmp, 'meta.json'), JSON.stringify(meta));
-      const final = path.join(dir, man.id);
-      fs.rmSync(final, { recursive: true, force: true });
-      fs.renameSync(tmp, final);
-    } catch (e) { fs.rmSync(tmp, { recursive: true, force: true }); throw e; }
+      discard(man.id);
+      fs.renameSync(tmp, path.join(dir, man.id));
+    } catch (e) { await fs.promises.rm(tmp, { recursive: true, force: true }); throw e; }
     library.set(man.id, meta);
     return publicMeta(meta);
   }
 
   function remove(id) {
     if (!library.has(id)) throw fail(404, 'That graphic isn\'t in the library.');
+    discard(id);
     library.delete(id);
-    fs.rmSync(path.join(dir, id), { recursive: true, force: true });
   }
 
   // a file in a package: { path, type }, or null
@@ -124,4 +137,3 @@ module.exports = function makeOgraf({ dir, write }) {
 
   return { list, get: id => library.get(id) || null, add, remove, file };
 };
-module.exports.unzip = unzip;

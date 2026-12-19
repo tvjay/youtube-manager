@@ -52,15 +52,15 @@ class OgrafFrame {
     this.frame = document.createElement('iframe');
     this.frame.setAttribute('sandbox', 'allow-scripts');
     this.frame.srcdoc = OGRAF_FRAME;
-    this.frame.dataset.id = id;
     this.frame.style.cssText = 'position:absolute;left:0;top:0;width:1920px;height:1080px;border:0;background:transparent;color-scheme:normal;pointer-events:none';
     this.frame.style.zIndex = String(10 + (layer || 0));
     this.frame.style.transformOrigin = '0 0';
     this.fit();
     addEventListener('resize', this._fit = () => this.fit());
     this.label = id;
-    const ready = new Promise(r => { this._ready = r; });
-    this.chain = ready;
+    this.started = this.loaded = false;
+    // calls wait for the frame to start, but not for ever: a frame that never does must not hold up the overlay
+    this.chain = new Promise(r => { const t = setTimeout(r, 15000); this._ready = () => { this.started = true; clearTimeout(t); r(); }; });
     ografFrames.add(this);
     document.body.append(this.frame);
   }
@@ -71,20 +71,22 @@ class OgrafFrame {
   }
   _ask(cmd, extra, ms) {
     const run = () => new Promise(resolve => {
+      if (!this.started) return resolve('the frame did not start');
       if (!this.frame.contentWindow) return resolve('the frame is gone');
       const ref = ografRef++;
-      ografWaiting.set(ref, resolve);
-      setTimeout(() => { if (ografWaiting.delete(ref)) resolve('timed out'); }, ms);
+      const t = setTimeout(() => { if (ografWaiting.delete(ref)) resolve('timed out'); }, ms);
+      ografWaiting.set(ref, err => { clearTimeout(t); resolve(err); });
       this.frame.contentWindow.postMessage({ cmd, ref, ...extra }, '*');
     }).then(err => { if (err) console.error(`OGraf "${this.label}" ${cmd}:`, err); return err; });
     return (this.chain = this.chain.then(run, run));
   }
-  load(data) { return this._ask('load', { url: this.url, data }, 15000); }
+  load(data) { return this._ask('load', { url: this.url, data }, 15000).then(err => { this.loaded = !err; return err; }); }
   play(params = { delta: 1 }) { return this._ask('play', { params }, 60000); }
   update(data) { return this._ask('update', { params: { data } }, 15000); }
   stop() { return this._ask('stop', { params: {} }, 30000); }
-  // after whatever is queued: take the frame away
+  // after whatever is queued: let the graphic clean up after itself, then take the frame away
   remove() {
+    if (this.loaded) this._ask('dispose', {}, 2000);
     const go = () => { ografFrames.delete(this); removeEventListener('resize', this._fit); this.frame.remove(); };
     return (this.chain = this.chain.then(go, go));
   }
@@ -148,11 +150,17 @@ function makeLook(label) {
       const stable = JSON.stringify(ografStableData(l, values, ticking));
       const same = stable === stableKey;
       shownKey = key; stableKey = stable;
-      if (frame && (l.change !== 'replay' || same)) { const f = frame; later(() => f.update(data)); return; }
+      if (frame && (l.change !== 'replay' || same)) {
+        // one update waits at a time and sends the newest data, so a slow graphic skips values instead of falling behind
+        const f = frame; f.next = data;
+        if (!f.queued) { f.queued = true; later(() => { f.queued = false; return f.update(f.next); }); }
+        return;
+      }
       const old = frame;
       const f = frame = new OgrafFrame({ url: l.url, layer: l.layer, id: label + ' · ' + l.id });
       later(async () => {
-        if (old) { await old.stop(); old.remove(); }
+        if (old) { if (old.loaded) await old.stop(); old.remove(); }
+        if (frame !== f) return;   // replaced or hidden while it waited its turn; whoever did that removes it
         if (!await f.load(data)) await f.play();
       });
     },
@@ -160,7 +168,7 @@ function makeLook(label) {
       shownKey = null; stableKey = null;
       if (!frame) return;
       const f = frame; frame = null;
-      later(async () => { await f.stop(); f.remove(); });
+      later(async () => { if (f.loaded) await f.stop(); f.remove(); });
     },
   };
   return api;

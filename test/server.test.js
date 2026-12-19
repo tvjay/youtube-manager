@@ -151,6 +151,22 @@ test('uploads are checked by content and library size', async () => {
   assert.strictEqual((await send('/upload?title=big', 'audio/mpeg', Buffer.concat([song, Buffer.alloc(1100000)]))).status, 413);
   assert.deepStrictEqual(fs.readdirSync(path.join(s.dir, 'music')).filter(f => f.endsWith('.tmp')), []);
 });
+test('anything too large is refused with an answer, not a dropped connection', async () => {
+  const s = await start({ state: connected() }), key = { 'X-Control-Key': CONTROL }, me = await s.signIn('UCowner');
+  const song = await s.get('/overlay/api/music/upload?title=a', { method: 'POST', headers: { ...key, 'Content-Type': 'audio/mpeg' }, body: Buffer.concat([Buffer.from('ID3'), Buffer.alloc(1000)]) });
+  const { id } = (await song.json()).track;
+  const art = await s.get(`/overlay/api/music/track/${id}/art`, { method: 'PUT', headers: { ...key, 'Content-Type': 'image/png' }, body: Buffer.alloc(8 * 1048576) });
+  assert.strictEqual(art.status, 413); assert.match((await art.json()).error, /5 MB/);
+  assert.deepStrictEqual(fs.readdirSync(path.join(s.dir, 'music')).filter(f => f.endsWith('.tmp')), []);
+  const show = await s.get('/overlay/api/show', { method: 'POST', headers: key, body: JSON.stringify({ text: 'x'.repeat(5000000) }) });
+  assert.strictEqual(show.status, 413); assert.strictEqual(typeof (await show.json()).error, 'string');
+  const look = await s.get('/overlay/api/ograf/looks/chat', { method: 'PUT', headers: key, body: 'x'.repeat(200000) });
+  assert.strictEqual(look.status, 413);
+  const thumb = await s.get('/api/ytu/thumbnails/set', { method: 'POST', headers: { ...me.cookie, 'Content-Type': 'image/png' }, body: Buffer.alloc(3 * 1048576) });
+  assert.strictEqual(thumb.status, 413); assert.ok((await thumb.json()).error.message);
+  const pack = await s.get('/overlay/api/ograf/upload', { method: 'POST', headers: key, body: Buffer.alloc(51 * 1048576) });
+  assert.strictEqual(pack.status, 413); assert.match((await pack.json()).error, /50 MB/);
+});
 test('waiting sign-ins are capped', async () => {
   const s = await start({ env: { ALLOWED_CHANNEL_ID: 'UCowner' } });
   const first = new URL((await s.get('/auth/login')).headers.get('location')).searchParams.get('state');
@@ -647,6 +663,16 @@ test('graphics: upload, list, replace, delete', async () => {
   assert.strictEqual((await og(s, '/graphic/lt', 'DELETE')).status, 200);
   assert.strictEqual((await og(s, '/graphic/lt', 'DELETE')).status, 404);
   assert.strictEqual((await s.get('/overlay/api/ograf/files/lt/main.js')).status, 404);
+});
+test('graphics: uploads at the same time take turns, and a bad one does not hold up the rest', async () => {
+  const s = await start();
+  const rs = await Promise.all([og(s, '/upload', 'POST', pkg({ name: 'A' })), og(s, '/upload', 'POST', pkg({ id: '../evil' })), og(s, '/upload', 'POST', pkg({ name: 'B' })), og(s, '/upload', 'POST', pkg({ id: 'other' }))]);
+  assert.deepStrictEqual(rs.map(r => r.status), [200, 415, 200, 200]);
+  assert.deepStrictEqual((await og(s, '/library')).body.graphics.map(g => g.id).sort(), ['lt', 'other']);
+  for (const id of ['lt', 'other']) assert.strictEqual((await s.get(`/overlay/api/ograf/files/${id}/img/a.png`)).status, 200);
+  const left = () => fs.readdirSync(path.join(s.dir, 'ograf')).sort();
+  for (let i = 0; i < 100 && left().length > 2; i++) await new Promise(r => setTimeout(r, 20));   // replaced files go in the background
+  assert.deepStrictEqual(left(), ['lt', 'other']);
 });
 test('graphics: the sample package from OGraf Studio loads', async () => {
   const sample = path.join(__dirname, '..', 'ograf', 'now-playing.ograf.zip');

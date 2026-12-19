@@ -72,7 +72,7 @@ module.exports = function chatStreams({ token, env = process.env }) {
       signal: AbortSignal.any([signal, AbortSignal.timeout(60000)]) });
     c.units += UNITS_PER_CONNECTION;
     let r = await open(false);
-    if (r.status === 401) r = await open(true);
+    if (r.status === 401) { r.body?.cancel().catch(() => {}); r = await open(true); }
     if (!r.ok) {
       const body = await r.json().catch(() => ({})), e = (Array.isArray(body) ? body[0] : body).error || {};
       throw Object.assign(new Error(e.message || 'HTTP ' + r.status), { status: r.status, reason: e.errors?.[0]?.reason });

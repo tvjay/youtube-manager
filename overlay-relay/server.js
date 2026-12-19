@@ -155,10 +155,11 @@ function page(res, code, title, html) {
 <div style="max-width:520px;padding:28px;background:#16191e;border:1px solid #262b33;border-radius:12px"><h2 style="margin-top:0">${esc(title)}</h2>${html}
 <p><a style="color:#3b82f6" href="/">Back to the control room</a></p></div></body>`);
 }
+// Too much is refused but still read (and thrown away), so the answer saying so reaches the sender.
 function readBody(req, limit = 65536) {
   return new Promise((resolve, reject) => {
     const chunks = []; let size = 0;
-    req.on('data', c => { size += c.length; if (size > limit) { reject(new Error('Request too large')); req.destroy(); } else chunks.push(c); });
+    req.on('data', c => { size += c.length; if (size > limit) { chunks.length = 0; reject(Object.assign(new Error('Request too large'), { status: 413 })); } else chunks.push(c); });
     req.on('end', () => resolve(Buffer.concat(chunks)));
     req.on('error', reject);
   });
@@ -262,7 +263,7 @@ setInterval(() => send(': ping\n\n'), 25000);
 
 // ---------------------------------------------------------------- OGraf graphics
 const MAX_OGRAF = 50 * 1048576;
-async function handleOgraf(req, res, url, op, isControl) {
+async function handleOgraf(req, res, op, isControl) {
   // ---- open to overlay pages: a package's files. Each is sandboxed in case someone opens it directly, and may be read by the
   // overlay page's sandboxed frame (which has no origin of its own).
   let m = /^\/files\/([\w.-]+)\/(.+)$/.exec(op);
@@ -281,7 +282,7 @@ async function handleOgraf(req, res, url, op, isControl) {
   if (req.method === 'POST' && op === '/upload') {
     let body;
     try { body = await readBody(req, MAX_OGRAF); } catch { return json(res, 413, { error: 'Packages can be up to 50 MB.' }); }
-    try { const g = ograf.add(body); console.log(`ograf: added "${g.name}" (${g.id})`); looks.libraryChanged(g.id); return json(res, 200, { ok: true, graphic: g }); }
+    try { const g = await ograf.add(body); console.log(`ograf: added "${g.name}" (${g.id})`); looks.libraryChanged(g.id); return json(res, 200, { ok: true, graphic: g }); }
     catch (e) { return fixed(e); }
   }
   m = /^\/graphic\/([\w.-]+)$/.exec(op);
@@ -294,7 +295,7 @@ async function handleOgraf(req, res, url, op, isControl) {
   if (m && (req.method === 'PUT' || req.method === 'POST' || req.method === 'DELETE')) {
     try {
       if (req.method === 'DELETE') return json(res, 200, { ok: true, overlay: looks.clear(m[1]) });
-      let input; try { input = JSON.parse((await readBody(req, 100000)).toString() || '{}'); } catch { return json(res, 400, { error: 'The body must be JSON.' }); }
+      let input; try { input = JSON.parse((await readBody(req, 100000)).toString() || '{}'); } catch (e) { if (e.status) throw e; return json(res, 400, { error: 'The body must be JSON.' }); }
       const o = looks.set(m[1], input); console.log(`look: ${m[1]} uses ${o.graphic}`); return json(res, 200, { ok: true, overlay: o });
     } catch (e) { return fixed(e); }
   }
@@ -378,8 +379,12 @@ function play(id, position = 0) {
 function bodyToFile(req, file, limit) {
   return new Promise((resolve, reject) => {
     const out = fs.createWriteStream(file); let size = 0, failed = false;
-    const fail = e => { if (failed) return; failed = true; out.destroy(); fs.rm(file, { force: true }, () => {}); reject(e); };
-    req.on('data', c => { size += c.length; if (size > limit) { fail(Object.assign(new Error('File too large'), { status: 413 })); req.destroy(); } });
+    const fail = e => {
+      if (failed) return; failed = true;
+      const gone = () => fs.rm(file, { force: true }, () => reject(e));   // only once it is closed: it may still be being opened
+      req.unpipe(out); if (out.closed) gone(); else { out.once('close', gone); out.destroy(); }
+    };
+    req.on('data', c => { size += c.length; if (size > limit && !failed) { fail(Object.assign(new Error('File too large'), { status: 413 })); req.resume(); } });   // the rest is thrown away
     req.on('error', fail); out.on('error', fail);
     req.pipe(out); out.on('finish', () => failed || resolve(size));
   });
@@ -676,7 +681,7 @@ async function handle(req, res) {
     let up, data;
     try {
       up = await call(false);
-      if (up.status === 401) up = await call(true);
+      if (up.status === 401) { up.body?.cancel().catch(() => {}); up = await call(true); }
       data = Buffer.from(await up.arrayBuffer());
     } catch (e) {
       // our own token errors are meant to be read; anything else stays in the journal
@@ -732,7 +737,7 @@ async function handle(req, res) {
     if (req.method !== 'GET' && isControl) res.on('finish', () =>
       console.log(`audit: ${s?.email || 'control-key'} ${req.method} overlay${op} -> ${res.statusCode}`));
     if (op.startsWith('/music/')) return handleMusic(req, res, url, op.slice('/music'.length), isControl);
-    if (op.startsWith('/ograf/')) return handleOgraf(req, res, url, op.slice('/ograf'.length), isControl);
+    if (op.startsWith('/ograf/')) return handleOgraf(req, res, op.slice('/ograf'.length), isControl);
     if (!isControl) return json(res, 403, { error: 'Sign in to the control room first.' });
     // the chapters' stream times are a list of their own under /chapters/times
     const times = op === '/chapters/times' || op.startsWith('/chapters/times/');
@@ -766,6 +771,7 @@ async function handle(req, res) {
 }
 
 http.createServer((req, res) => handle(req, res).catch(e => {
+  if (e.status === 413 && !res.headersSent) { const error = 'That is too large.'; return json(res, 413, { error: req.url.startsWith('/api/') ? { message: error } : error }); }
   console.error(e);
   if (!res.headersSent) json(res, 500, { error: { message: 'Server error. Details are in the server log.' } }); else res.end();
 })).listen(PORT, '127.0.0.1', () => console.log(`control-room server on 127.0.0.1:${PORT} (redirect URI ${REDIRECT_URI})`));

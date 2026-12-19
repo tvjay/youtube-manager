@@ -115,4 +115,3 @@ module.exports = function makeLooks({ file, write, graphic, onChange }) {
 
   return { view, all, set, clear, libraryChanged };
 };
-module.exports.OVERLAYS = OVERLAYS;

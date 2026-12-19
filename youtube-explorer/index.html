@@ -317,7 +317,7 @@ async function api(path, params = {}, cost = 1, method = 'GET', payload) {
 
 async function getChannel(force) {
   if (S.channel && !force) return S.channel;
-  const r = await api('channels', { part: 'snippet,contentDetails,statistics,status,brandingSettings', mine: 'true' });
+  const r = await api('channels', { part: 'snippet,contentDetails,statistics', mine: 'true' });
   S.channel = r.items?.[0] || null;
   renderChan();
   return S.channel;
@@ -337,12 +337,14 @@ async function getBroadcasts(force) {
 //  Auth — handled by our server (/auth/*). It keeps the channel's long-lived
 //  token, so there is no hourly sign-in; this browser just holds a session that lasts a few days.
 // =====================================================================
+// A server that can't be reached (restarting, network down) is not a sign-out: S.me stays and S.authInfo.error says so.
 async function loadMe() {
   try {
     const { res, body } = await request('/auth/me');
+    if (!res.ok && res.status !== 401) throw new Error('HTTP ' + res.status);
     S.me = res.ok && body.signedIn ? body : null;
     S.authInfo = body;
-  } catch { S.me = null; S.authInfo = { error: true }; }
+  } catch { S.authInfo = { error: true }; }
   renderAuth();
   return S.me;
 }
@@ -842,7 +844,7 @@ views.broadcast = async id => {
   const here = pageGuard();
   loading('Broadcast');
   const [b, v] = await Promise.all([
-    api('liveBroadcasts', { part: 'snippet,contentDetails,status,statistics,monetizationDetails', id }).then(r => r.items?.[0]),
+    api('liveBroadcasts', { part: 'snippet,contentDetails,status', id }).then(r => r.items?.[0]),
     api('videos', { part: 'liveStreamingDetails,statistics,status', id }).then(r => r.items?.[0]),
   ]);
   if (!here()) return;
@@ -917,7 +919,7 @@ async function startChatFor(id) {
     const key = 'ytx.seen.' + (S.channel?.id || 'x');
     S.chat.seenKey = key;
     try { S.chat.seen = new Set(JSON.parse(store.get(key, '[]'))); } catch { S.chat.seen = new Set(); }
-    location.hash = CHAT_BOARD; route();
+    if (onChatBoard()) route(); else location.hash = CHAT_BOARD;   // changing the address draws the board
     runChat();
   } catch (e) { showError(e); }
 }
@@ -962,10 +964,10 @@ let seenDirty = false;
 function flushSeen() { const c = S.chat; if (seenDirty && c.seen && c.seenKey) { seenDirty = false; store.set(c.seenKey, JSON.stringify([...c.seen].slice(-20000))); } }
 setInterval(flushSeen, 30e3); addEventListener('pagehide', flushSeen);
 function drawChat() {
-  if (!onChatBoard()) return;
+  if (!onChatBoard() || !$('#c-all')) return;
   renderChatBoard();
   // ask the server how many overlays are open at most every 30 s, not on every chat update
-  if (Date.now() - (OV.checkedAt || 0) > 30e3) { OV.checkedAt = Date.now(); refreshOverlayStatus(); } else drawOverlayStatus();
+  if (Date.now() - (OV.checkedAt || 0) > 30e3) refreshOverlayStatus(); else drawOverlayStatus();
 }
 // YouTube keeps the chat open for a while after a stream ends, so also watch the broadcast itself (1 unit a minute).
 // Returns true when the broadcast is over.
@@ -1020,14 +1022,18 @@ function streamChat(attempt = 0) {
     loadMe().then(me => {
       if (stale()) return;
       if (!me) { setSignedOut(); signInView('Your session ended. Sign in again to continue.'); return; }
-      if (attempt >= 2) return pollInstead();
-      c.timer = setTimeout(() => { if (!stale()) streamChat(attempt + 1); }, 5000);
+      const down = !!S.authInfo?.error;   // the whole server is away: keep trying, polling wouldn't work either
+      if (!down && attempt >= 2) return pollInstead();
+      if (down) { c.error = 'Can\'t reach the control-room server. Trying again…'; drawChat(); }
+      c.timer = setTimeout(() => { if (!stale()) streamChat(down ? attempt : attempt + 1); }, 5000);
     });
   };
+  const replaced = () => stale() || c.es !== es;   // a reconnect starts its own check
   const check = async () => {
+    if (replaced()) return;
     try { if (await broadcastOver()) { if (!stale()) chatOver(); return; } }
     catch (e) { if (e instanceof AuthError) { showError(e); return; } }
-    if (!stale()) c.watch = setTimeout(check, 60e3);
+    if (!replaced()) c.watch = setTimeout(check, 60e3);
   };
   clearTimeout(c.watch); c.watch = setTimeout(check, 60e3);
   drawChat();
@@ -1149,6 +1155,7 @@ function drawOverlayStatus() {
 }
 // Asks the relay for the current state, then draws.
 function refreshOverlayStatus() {
+  OV.checkedAt = Date.now();
   drawOverlayStatus();
   if (S.me) overlayInfo().catch(e => { OV.error = e.message; }).finally(drawOverlayStatus);
 }
@@ -1411,10 +1418,11 @@ function lookDialog(key) {
       e.preventDefault(); keep();
       const btn = $o('[type=submit]'); btn.disabled = true; $o('#lk-err').textContent = '';
       try {
-        if (!chosen) { if (o.graphic) await lookCall('/' + key, 'DELETE'); }
-        else await lookCall('/' + key, 'PUT', { graphic: chosen, ...drafts[chosen] });
-        await lookCall('');
-        Object.keys(LOOK_GUESS).forEach(drawLook);
+        if (chosen || o.graphic) {   // the answer holds the overlay's new look
+          const r = chosen ? await lookCall('/' + key, 'PUT', { graphic: chosen, ...drafts[chosen] }) : await lookCall('/' + key, 'DELETE');
+          LK.overlays[key] = r.overlay;
+        }
+        drawLook(key);
         toast(chosen ? `The ${o.name} overlay now uses “${LK.graphics.find(g => g.id === chosen)?.name || chosen}”.` : `The ${o.name} overlay is back to its classic card.`);
         done(true);
       } catch (err) { $o('#lk-err').textContent = err.message; btn.disabled = false; }
@@ -1862,6 +1870,7 @@ function xhrUpload(url, method, blob, type, onProgress) {
   });
 }
 async function uploadSongs(files) {
+  MU.uploads = MU.uploads.filter(u => !u.error);   // failures stay listed until the next upload
   for (const file of files) {
     const ext = (file.name.split('.').pop() || '').toLowerCase();
     const type = AUDIO_EXT[ext] || (file.type.startsWith('audio/') ? file.type : '');
@@ -1882,7 +1891,7 @@ async function uploadSongs(files) {
     await muCall('/library').catch(() => {});
     drawLibrary(); drawPlayer();
   }
-  setTimeout(() => { MU.uploads = MU.uploads.filter(u => u.error); drawUploads(); }, 4000);
+  setTimeout(() => { MU.uploads = MU.uploads.filter(u => !u.done); drawUploads(); }, 4000);
 }
 function drawUploads() {
   const box = $('#uploads'); if (!box) return;
@@ -1918,7 +1927,7 @@ function drawPlayer() {
         .map(([v, l]) => `<option value="${v}" ${p.mode === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       <label class="meta">Now Playing graphic <select id="mGfx">${[['always', 'While the song plays'], ['intro', 'At the start of each song'], ['off', 'Off (music only)']]
         .map(([v, l]) => `<option value="${v}" ${p.graphic === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
-      <label class="meta" id="mIntroL" ${p.graphic === 'intro' ? '' : 'hidden'}>for <select id="mIntro">${[5, 10, 15, 20, 30, 60].map(s => `<option value="${s}" ${p.introSecs === s ? 'selected' : ''}>${s} seconds</option>`).join('')}</select></label>
+      <label class="meta" ${p.graphic === 'intro' ? '' : 'hidden'}>for <select id="mIntro">${[5, 10, 15, 20, 30, 60].map(s => `<option value="${s}" ${p.introSecs === s ? 'selected' : ''}>${s} seconds</option>`).join('')}</select></label>
     </div>
     ${sound ? `<div class="note" style="margin-top:10px">${sound}</div>` : ''}`;
   $('#mPrev').onclick = () => control('prev');
@@ -2056,6 +2065,7 @@ function ogCard(g) {
       <button class="btn sm ghost danger ogdel" title="Remove this graphic from the library">Delete</button></div></div>`;
 }
 async function uploadGraphics(files) {
+  OG.uploads = OG.uploads.filter(u => !u.error);
   for (const file of files) {
     const u = { name: file.name, pct: 0 }; OG.uploads.push(u); drawGraphicUploads();
     try {
@@ -2066,7 +2076,7 @@ async function uploadGraphics(files) {
     drawGraphicUploads();
   }
   await ogCall('/library'); drawGraphics();
-  setTimeout(() => { OG.uploads = OG.uploads.filter(u => u.error); drawGraphicUploads(); }, 4000);
+  setTimeout(() => { OG.uploads = OG.uploads.filter(u => !u.done); drawGraphicUploads(); }, 4000);
 }
 function drawGraphicUploads() {
   const box = $('#ogUploads'); if (!box) return;
@@ -2321,7 +2331,7 @@ function drawTimes() {
     ${v.waiting.length && v.marks.length ? `<div class="note">Not on screen yet: ${v.waiting.map(w => esc(w.text)).join(', ')}</div>` : ''}
     ${v.warnings.map(w => `<div class="note" style="color:var(--amber)">${esc(w)}</div>`).join('')}
     <h3 class="h3">Copy into the description</h3>
-    <textarea id="tmText" readonly rows="${Math.max(3, v.text.split('\n').length)}" style="width:100%;font-family:ui-monospace,Consolas,monospace">${esc(v.text)}</textarea>
+    <textarea readonly rows="${Math.max(3, v.text.split('\n').length)}" style="width:100%;font-family:ui-monospace,Consolas,monospace">${esc(v.text)}</textarea>
     <div class="bar" style="margin-top:8px"><button class="btn primary" id="tmCopy">Copy</button>
       <span class="meta">YouTube turns lines like “2:15 Weather” into chapters. It needs a first line at 0:00, at least 3 chapters, and 10 seconds or more between them.</span></div>
     <h3 class="h3">Settings</h3>
